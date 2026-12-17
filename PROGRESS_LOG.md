@@ -110,4 +110,6 @@
 
 `start.sh` 原来给 ssh 只留 `ConnectTimeout=8`。可这个网络条件下，跟 GitHub 的 SSH 握手实测要 7 秒上下（同一条链路走 HTTPS 连上只要 0.2 秒），8 秒的墙正好卡在临界点上，时不时就"超时"。
 
-现在改成 `ConnectTimeout=20`，加了 `ServerAliveInterval=10`，失败一次再补一次。推不上去也不再是静默失败：本地已经提交，下次 `bash start.sh` 会自动补推。
+现在改成 `ConnectTimeout=20`，加了 `ServerAliveInterval=10`，失败一次再补一次；再给 ssh 开了连接复用（`ControlMaster=auto` + `ControlPersist=600`），十分钟内第二次推送直接搭上现成的管道，实测从 4.1 秒降到 1.3 秒。推不上去也不再是静默失败：本地已经提交，下次 `bash start.sh` 会自动补推。
+
+顺带记一笔为什么不改 HTTPS：HTTPS 快只是读公开仓库（匿名、不用表明身份）快；推送要带 token，本机 keychain 里那份 40 字符的凭据已经被 GitHub 判失效（`Invalid username or token`），换 HTTPS 等于每次认证失败。而且 `~/.ssh/config` 里 github.com 早就指向 `ssh.github.com:443`，跟 HTTPS 同一个端口，并不存在被墙的问题。

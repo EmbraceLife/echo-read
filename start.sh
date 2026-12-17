@@ -70,7 +70,7 @@ sync_public_quiet() {
   # 推送放后台：启动不用等网络，慢一点也没关系
   # SSH 到 GitHub 握手要 7 秒上下，8 秒的墙会时不时正好卡住，所以放宽到 20 秒，
   # 失败一次再补一次（大多数超时是网络打了个嗝，重试就过去了）。
-  SSH_OPTS="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"
+  SSH_OPTS="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=$HOME/.ssh/cm-%C -o ControlPersist=600"
   ( GIT_SSH_COMMAND="$SSH_OPTS" git -C "$pub" push -q origin HEAD >/tmp/echo-read-push.log 2>&1 \
     || { sleep 4; GIT_SSH_COMMAND="$SSH_OPTS" git -C "$pub" push -q origin HEAD >>/tmp/echo-read-push.log 2>&1; } \
     && echo "    已推送 GitHub（$ahead 个提交）" \
