@@ -620,7 +620,7 @@
     el.lineActs.classList.add('hidden');
     el.lineActs.classList.remove('below');
     if (el.lineActs.parentNode && el.lineActs.parentNode !== document.body) {
-      document.body.appendChild(el.lineActs);   // 行会被重画，浮条先收回来
+      document.body.appendChild(el.lineActs);   // stage 会被重画，浮条先收回来
     }
     S.actSi = null;
     el.stage.querySelectorAll('.line.act').forEach(function (l) { l.classList.remove('act'); });
@@ -633,8 +633,9 @@
 
   function placeActs(line) {
     const bar = el.lineActs;
-    if (bar.parentNode !== line) line.appendChild(bar);   // 挂在这一行里，坐标天然对齐
-    bar.classList.remove('hidden');                        // 水平、垂直都落在这句的正中
+    // 挂在行里 + CSS 百分比居中：位置由布局自己算，永远落在这一句的正中
+    if (bar.parentNode !== line) line.appendChild(bar);
+    bar.classList.remove('hidden');
   }
 
   function showActs(line) {
@@ -2415,17 +2416,5 @@
   /* ==================== 启动 ==================== */
   bind();
   boot();
-
-  /* TEMP-TEST-HOOK：截图验证用，验完删 */
-  (function () {
-    const mk = new URLSearchParams(location.search).get('mk');
-    if (!mk) return;
-    setTimeout(function () {
-      setTimeout(function () {
-        const line = el.stage.querySelector('.line[data-i="' + mk + '"]');
-        if (line) showActs(line);
-      }, 5800);
-    }, 100);
-  })();
 
 })();

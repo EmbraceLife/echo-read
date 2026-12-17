@@ -95,7 +95,7 @@ html[data-dark="1"] #baseBtn:hover{background:#123033;}
 html[data-dark="1"] #frontBtn:hover{background:#33221A;}
 
 .line{position:relative;}
-.line.act{ outline:1px dashed var(--line); outline-offset:4px; border-radius:8px; }
+.line.act{ opacity:1; outline:1px dashed var(--line); outline-offset:4px; border-radius:8px; }
 
 /* 句子上挂的小标签（正文里一直看得见） */
 .line-tag{
@@ -120,9 +120,13 @@ html[data-dark="1"] .line-acts{box-shadow:0 8px 22px rgba(0,0,0,.55);}
   border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer;
   font-weight:600; letter-spacing:.02em;
 }
-.line-acts .la:hover{color:#fff;}
-.line-acts .la.base:hover{background:#0E8A93; border-color:#0E8A93;}
-.line-acts .la.front:hover{background:#D9551F; border-color:#D9551F;}
+.line-acts .la{background:var(--card);}
+.line-acts .la.base{color:#0E8A93; border-color:#0E8A93; background:rgba(14,138,147,.10);}
+.line-acts .la.front{color:#D9551F; border-color:#D9551F; background:rgba(217,85,31,.10);}
+html[data-dark="1"] .line-acts .la.base{color:#3FC8D2; border-color:#3FC8D2; background:rgba(63,200,210,.14);}
+html[data-dark="1"] .line-acts .la.front{color:#FF8E63; border-color:#FF8E63; background:rgba(255,142,99,.14);}
+.line-acts .la.base:hover{color:#fff; background:#0E8A93; border-color:#0E8A93;}
+.line-acts .la.front:hover{color:#fff; background:#D9551F; border-color:#D9551F;}
 
 /* ---------- 正文 ---------- */
 #stage{
