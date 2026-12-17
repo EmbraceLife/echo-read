@@ -14,10 +14,10 @@
   .hd{font-size:12.5px; color:var(--fg); border:1px solid var(--line); border-radius:999px; padding:5px 11px; text-decoration:none;}
   .hd:hover{background:var(--accent-soft);}
   h1{font-size:28px; line-height:1.2; margin:0 0 18px;}
-  .slogan{font-family:Georgia,"Iowan Old Style",serif; font-size:22px; line-height:1.5; color:var(--fg);
-          border-left:3px solid var(--accent); padding:2px 0 2px 14px; margin:0 0 10px;}
-  .slogan-en{font-family:Georgia,"Iowan Old Style",serif; font-style:italic; font-size:14.5px; line-height:1.65;
-             color:var(--dim); padding-left:17px; margin:0 0 30px;}
+  .slogan{font-family:Georgia,"Iowan Old Style",serif; font-size:23px; line-height:1.5; color:var(--fg);
+          border-left:3px solid var(--accent); padding:3px 0 3px 15px; margin:0 0 10px;}
+  .slogan-zh{font-size:13.5px; line-height:1.7; color:var(--dim); padding-left:18px; margin:0 0 30px;}
+  h3{font-size:13px; font-weight:600; color:var(--dim); letter-spacing:.06em; margin:22px 0 4px;}
   h2{font-size:14px; font-weight:600; letter-spacing:.08em; color:var(--accent); margin:32px 0 8px;}
   p{font-size:15px; line-height:1.75; margin:0 0 10px;}
   a{color:var(--accent);}
@@ -42,8 +42,8 @@
 
   <h1>Kenny · 深度碎片</h1>
 
-  <p class="slogan">写能用的 web application，和 AI 搭伙，把想懂的东西真的学懂。</p>
-  <p class="slogan-en">I build web apps with AI — not to ship tools, but to actually understand what I set out to learn.</p>
+  <p class="slogan">I build web apps with AI — not to ship tools, but to actually understand what I set out to learn.</p>
+  <p class="slogan-zh">与 AI 搭伙建 web apps：不为工具，为理解、成长与探索。</p>
 
   <h2>Working Philosophy</h2>
   <ul class="list">
@@ -55,9 +55,14 @@
   </ul>
 
   <h2>做过的 web apps</h2>
-  <ul class="list">
+  <h3>正在成长的</h3>
+  <ul class="list" id="grow">
     <li><a href="https://github.com/EmbraceLife/echo-read" target="_blank" rel="noopener">echo-read</a> —— 有声书精读器，就是你正在用的这个。</li>
     <li><a href="http://hanziBPL.com" target="_blank" rel="noopener">Advent of Code · 汉字 BPL</a> —— 我自己的解题笔记本：题目工作台、数据面板、动画、Study 对话，用 BPL 真刀真枪解每年的题。</li>
+  </ul>
+
+  <h3>已经完成的</h3>
+  <ul class="list">
     <li><a href="http://dot.hanziBPL.com" target="_blank" rel="noopener">点阵花园</a> —— 一行 BPL 画出整幅点阵图：涟漪、素数、干涉、螺旋，点开一层层看每个符号在干嘛。</li>
     <li><a href="http://anki.hanziBPL.com" target="_blank" rel="noopener">汉字字形卡</a> —— 像 Anki 一样一天十张，认汉字 BPL 的一百个字形；一个点是单目、两个点是双目，答对往上加一格。</li>
     <li><a href="http://3d.hanziBPL.com" target="_blank" rel="noopener">Array Forge · 数组熔炉</a> —— 3D 解谜：数组是发光的塔，字形是你的工具，写一行真的 BPL 把它填满，一百零一个符号一关一关来。</li>
