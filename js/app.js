@@ -551,7 +551,10 @@
       const def = MARK_DEF[kind];
       btn.classList.toggle('set', !!m);
       btn.setAttribute('aria-pressed', m ? 'true' : 'false');
-      btn.textContent = m ? def.label + ' · ' + m.ch + '-' + (m.si + 1) : def.label;
+      btn.textContent = def.label;
+      btn.title = m
+        ? def.label + '：第 ' + m.ch + ' 章第 ' + (m.si + 1) + ' 句 —— 点一下，从这句往后自动播'
+        : def.label + '：还没设。按住 Ctrl（或 ⌘）点一下正文里的某句，就能把它挪过去';
     });
   }
 
@@ -615,6 +618,10 @@
   function hideActs() {
     clearTimeout(actsTimer);
     el.lineActs.classList.add('hidden');
+    el.lineActs.classList.remove('below');
+    if (el.lineActs.parentNode && el.lineActs.parentNode !== document.body) {
+      document.body.appendChild(el.lineActs);   // 行会被重画，浮条先收回来
+    }
     S.actSi = null;
     el.stage.querySelectorAll('.line.act').forEach(function (l) { l.classList.remove('act'); });
   }
@@ -625,17 +632,12 @@
   }
 
   function placeActs(line) {
-    const r = line.getBoundingClientRect();
     const bar = el.lineActs;
+    if (bar.parentNode !== line) line.appendChild(bar);   // 挂在这一行里，坐标天然对齐
     bar.classList.remove('hidden');
-    const h = bar.offsetHeight || 34;
-    const w = bar.offsetWidth || 150;
-    let top = r.top - h - 6;
-    if (top < 52) top = Math.min(r.bottom + 6, window.innerHeight - h - 10);
-    let left = r.left;
-    left = Math.max(10, Math.min(left, window.innerWidth - w - 10));
-    bar.style.top = Math.round(top) + 'px';
-    bar.style.left = Math.round(left) + 'px';
+    // 第一行贴着屏幕顶端，就翻到下面去，别被裁掉
+    const above = line.getBoundingClientRect().top >= 78;
+    bar.classList.toggle('below', !above);
   }
 
   function showActs(line) {

@@ -49,8 +49,10 @@ body{
 .top-left,.top-right{display:flex; align-items:center; gap:8px; min-width:0;}
 #chapterSelect{
   font:inherit; font-size:13px; color:var(--fg); background:transparent;
-  border:1px solid var(--line); border-radius:8px; padding:4px 6px; max-width:38vw;
+  border:1px solid var(--line); border-radius:8px; padding:4px 6px; max-width:28vw;
 }
+/* 顶栏挤不下时，先把重复的章节标题省掉（左边下拉里已经有） */
+@media (max-width:1500px){ #chapterTitle{display:none;} }
 #chapterTitle{
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
@@ -62,7 +64,7 @@ body{
 .chip{
   font:inherit; font-size:12.5px; color:var(--fg);
   background:transparent; border:1px solid var(--line); border-radius:999px;
-  padding:5px 11px; cursor:pointer;
+  padding:5px 11px; cursor:pointer; white-space:nowrap;
 }
 .chip:hover{background:var(--accent-soft);}
 .chip.icon{padding:5px 9px;}
@@ -78,7 +80,7 @@ body{
 
 
 /* ---------- 基准线 / 前锋线 ---------- */
-.mark-chip{position:relative; padding-left:20px; color:var(--dim);}
+.mark-chip{position:relative; padding:5px 9px 5px 19px; font-size:12px; color:var(--dim);}
 .mark-chip::before{
   content:""; position:absolute; left:8px; top:50%; width:8px; height:8px;
   margin-top:-4px; border-radius:50%; background:currentColor; opacity:.45;
@@ -107,13 +109,15 @@ html[data-dark="1"] #frontBtn:hover{background:#33221A;}
 
 /* 按住 Ctrl 悬停某句时，句子上方升起的两个小按钮 */
 .line-acts{
-  position:fixed; z-index:60; display:flex; gap:6px; padding:5px;
+  position:absolute; left:-4px; top:-34px; z-index:60;
+  display:flex; gap:5px; padding:4px;
   background:var(--card); border:1px solid var(--line); border-radius:12px;
   box-shadow:0 8px 22px rgba(0,0,0,.14);
 }
+.line-acts.below{top:auto; bottom:-34px;}
 html[data-dark="1"] .line-acts{box-shadow:0 8px 22px rgba(0,0,0,.55);}
 .line-acts .la{
-  font:inherit; font-size:12px; line-height:1; padding:7px 10px; border-radius:8px;
+  font:inherit; font-size:11.5px; line-height:1; padding:6px 9px; border-radius:8px;
   border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer;
 }
 .line-acts .la:hover{color:#fff;}
