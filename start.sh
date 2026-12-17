@@ -47,25 +47,32 @@ sync_public_quiet() {
   fi
 
   [ -d "$pub/.git" ] || return 0
-  if [ -z "$(git -C "$pub" status --porcelain 2>/dev/null)" ]; then
-    echo "    公开仓库没有变化"
+
+  # 有改动就本地提交；没有改动但上次推送失败（本地领先远端）也要接着推
+  local dirty ahead
+  dirty="$(git -C "$pub" status --porcelain 2>/dev/null)"
+  if [ -n "$dirty" ]; then
+    git -C "$pub" add -A >/dev/null 2>&1 || true
+    if git -C "$pub" commit -q -m "sync: $(date '+%Y-%m-%d %H:%M')" >/dev/null 2>&1; then
+      echo "    已提交：$(git -C "$pub" log -1 --format='%h %s')"
+    else
+      echo "    ! 提交失败，跳过推送"
+      return 0
+    fi
+  fi
+
+  git -C "$pub" fetch -q origin 2>/dev/null || true
+  ahead="$(git -C "$pub" rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+  if [ "${ahead:-0}" = "0" ]; then
+    [ -z "$dirty" ] && echo "    公开仓库没有变化"
     return 0
   fi
 
-  git -C "$pub" add -A >/dev/null 2>&1 || true
-  if git -C "$pub" commit -q -m "sync: $(date '+%Y-%m-%d %H:%M')" >/dev/null 2>&1; then
-    echo "    已提交：$(git -C "$pub" log -1 --format='%h %s')"
-  else
-    echo "    ! 提交失败，跳过推送"
-    return 0
-  fi
-
-  if GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=8" \
-       git -C "$pub" push -q origin HEAD >/dev/null 2>&1; then
-    echo "    已推送 GitHub"
-  else
-    echo "    ! 推送没成功（离线？），本地已提交，下次 bash start.sh 会自动补推"
-  fi
+  # 推送放后台：启动不用等网络，慢一点也没关系
+  ( GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=8" \
+      git -C "$pub" push -q origin HEAD >/tmp/echo-read-push.log 2>&1 \
+    && echo "    已推送 GitHub（$ahead 个提交）" \
+    || echo "    ! 推送没成功（离线？），本地已提交，下次 bash start.sh 自动补推" ) &
 }
 sync_public_quiet
 
