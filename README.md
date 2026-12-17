@@ -166,4 +166,4 @@ docs/                 界面截图
 
 代码 MIT。仓库里不包含任何有版权的书或录音；样例音频是公版文本（Project Gutenberg）加本机 TTS 合成，随仓库一起分发没有问题。自备的音频与文本请确保你有权使用。
 
-作者：Kenny（深度碎片）· 与豆包（AI）协作完成 · 详见 [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md) 与 [PROGRESS_LOG.md](PROGRESS_LOG.md)。
+作者：Kenny（深度碎片）· 与豆包（AI）协作完成 · 自我介绍与来龙去脉见 [关于页](about.html)，过程细节见 [PROGRESS_LOG.md](PROGRESS_LOG.md)。
