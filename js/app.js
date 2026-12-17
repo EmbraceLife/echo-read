@@ -59,6 +59,8 @@
     repSel: document.getElementById('repSel'),
     timerBtn: document.getElementById('timerBtn'),
     blackBtn: document.getElementById('blackBtn'),
+    hlSel: document.getElementById('hlSel'),
+    hlRot: document.getElementById('hlRot'),
     timerInfo: document.getElementById('timerInfo'),
     blackout: document.getElementById('blackout'),
     bookMode: document.getElementById('bookMode'),
@@ -109,8 +111,49 @@
     q: '',                // 复习台搜索词
     bookRows: null,       // 复习台当前显示的结果（搜索时播放队列就用它）
     each: 3,              // 复习「每句 N 遍」里的 N（设置里可改）
-    searchMode: 'keyword' // keyword 精确 / fuzzy 模糊
+    searchMode: 'keyword', // keyword 精确 / fuzzy 模糊
+    hl: 0,                // 高亮用第几种颜色
+    hlCycle: false        // 每句换一种颜色
   };
+
+  /* 当前句高亮用的七种颜色：都挑亮的、暖的，孩子一眼分得清 */
+  const HL_COLORS = [
+    { n: '黄',   c: '#FFD54A' },
+    { n: '橙',   c: '#FF9B3D' },
+    { n: '粉',   c: '#FF6F91' },
+    { n: '绿',   c: '#3FCF8E' },
+    { n: '蓝',   c: '#3FB8F0' },
+    { n: '紫',   c: '#9B7BF6' },
+    { n: '珊瑚', c: '#FF7A5C' }
+  ];
+
+  function hexA(hex, a) {
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+
+  /* 现在该用第几种颜色：轮换开着就跟着句子序走，关着就用选的那一种 */
+  function hlIdx() {
+    return S.hlCycle ? (S.hi % HL_COLORS.length) : S.hl;
+  }
+
+  function syncHL() {
+    const c = HL_COLORS[hlIdx()].c;
+    const dark = document.documentElement.dataset.dark === '1';
+    if (el.hlSel) {
+      el.hlSel.style.background = hexA(c, dark ? 0.9 : 0.82);
+      el.hlSel.style.borderColor = c;
+      el.hlSel.disabled = S.hlCycle;
+      el.hlSel.value = String(S.hlCycle ? hlIdx() : S.hl);
+    }
+    if (el.hlRot) {
+      el.hlRot.classList.toggle('on', S.hlCycle);
+      el.hlRot.setAttribute('aria-pressed', S.hlCycle ? 'true' : 'false');
+      el.hlRot.style.background = S.hlCycle ? hexA(c, 0.82) : '';
+      el.hlRot.style.borderColor = S.hlCycle ? c : '';
+      el.hlRot.style.color = S.hlCycle ? '#1C1C1E' : '';
+    }
+  }
 
   /* 定时播放：从当前这句开始，按媒体时间听 N 分钟，重复 R 轮 */
   const TMR = {
@@ -245,6 +288,9 @@
     el.durIn.value = clampDur(st.tmrMin == null ? 30 : st.tmrMin);
     el.repSel.value = String([1, 2, 3, 5].indexOf(Number(st.tmrRounds)) >= 0 ? Number(st.tmrRounds) : 1);
     el.setEach.value = S.each;
+    S.hl = clamp(Math.round(Number(st.hl) || 0), 0, HL_COLORS.length - 1);
+    S.hlCycle = !!st.hlCycle;
+    syncHL();
     refreshEachLabel();
     if (el.bookMode) refreshModeUI();     // 上次选的搜索模式，按钮一打开就亮对
     document.documentElement.dataset.dark = st.dark ? '1' : '0';
@@ -445,10 +491,21 @@
 
   function paintHi() {
     const lines = el.stage.querySelectorAll('.line');
+    const dark = document.documentElement.dataset.dark === '1';
+    const c = HL_COLORS[hlIdx()].c;
     for (let i = 0; i < lines.length; i++) {
-      const cur = Number(lines[i].dataset.i) === S.hi;
-      lines[i].classList.toggle('cur', cur);
+      const line = lines[i];
+      const cur = Number(line.dataset.i) === S.hi;
+      if (cur) {
+        line.style.setProperty('--hl', c);
+        line.style.background = hexA(c, dark ? 0.26 : 0.17);
+      } else {
+        line.style.removeProperty('--hl');
+        line.style.background = '';
+      }
+      line.classList.toggle('cur', cur);
     }
+    syncHL();
   }
 
   function fitFont() {
@@ -1928,6 +1985,18 @@
     el.setDark.addEventListener('change', function () {
       document.documentElement.dataset.dark = el.setDark.checked ? '1' : '0';
       saveSet({ dark: el.setDark.checked });
+      paintHi();
+    });
+
+    el.hlSel.addEventListener('change', function () {
+      S.hl = clamp(Number(el.hlSel.value) || 0, 0, HL_COLORS.length - 1);
+      saveSet({ hl: S.hl });
+      paintHi();
+    });
+    el.hlRot.addEventListener('click', function () {
+      S.hlCycle = !S.hlCycle;
+      saveSet({ hlCycle: S.hlCycle });
+      paintHi();
     });
 
     el.exportBtn.addEventListener('click', doExport);
