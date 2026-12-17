@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>关于 · Kenny 深度碎片</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+  /* 这一页是独立页面，和阅读器共用配色，但不共用「一屏一句」的排版 */
+  body{display:block; overflow:auto; padding:0; background:var(--bg);}
+  .wrap{max-width:760px; margin:0 auto; padding:28px 22px 72px;}
+  .topline{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:22px;}
+  .back{font-size:13px; color:var(--dim); text-decoration:none;}
+  .back:hover{color:var(--fg);}
+  .gh{font-size:12.5px; color:var(--fg); text-decoration:none; border:1px solid var(--line); border-radius:999px; padding:5px 11px;}
+  .gh:hover{background:var(--accent-soft);}
+  h1{font-size:30px; line-height:1.25; margin:0 0 6px; letter-spacing:.5px;}
+  .sub{color:var(--dim); font-size:14px; margin:0 0 26px;}
+  .en{font-size:13px; color:var(--dim); font-style:italic; margin:0 0 26px;}
+  h2{font-size:15px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+     color:var(--accent); margin:34px 0 10px;}
+  p{font-size:15.5px; line-height:1.72; margin:0 0 12px;}
+  a{color:var(--accent);}
+  .card p a, .note a{color:var(--accent);}
+  .rule{height:1px; background:var(--line); margin:30px 0;}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px; margin:0 0 12px;}
+  .card h3{margin:0 0 4px; font-size:16px;}
+  .card h3 a{color:var(--fg); text-decoration:none;}
+  .card h3 a:hover{color:var(--accent);}
+  .card p{margin:0; font-size:14px; line-height:1.65; color:var(--dim);}
+  .tag{display:inline-block; font-size:11.5px; color:var(--accent); border:1px solid var(--line);
+       border-radius:999px; padding:2px 8px; margin-left:8px; vertical-align:2px;}
+  .links{display:flex; flex-wrap:wrap; gap:10px; margin-top:8px;}
+  .links a{font-size:13.5px; text-decoration:none; color:var(--fg); border:1px solid var(--line);
+           border-radius:999px; padding:7px 13px;}
+  .links a:hover{background:var(--accent-soft); border-color:var(--accent);}
+  .note{font-size:13px; color:var(--dim); line-height:1.7;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topline">
+    <a class="back" href="index.html">← 回到 EchoRead</a>
+    <a class="gh" href="https://github.com/EmbraceLife" target="_blank" rel="noopener">GitHub @EmbraceLife</a>
+  </div>
+
+  <h1>Kenny · 深度碎片</h1>
+  <p class="sub">写工具、写小网站，学怎么和 AI 一起做事。坐标武汉。</p>
+  <p class="en">I build small, local-first web tools — and I write them together with an AI, on purpose, to see how far that collaboration can go.</p>
+
+  <h2>我是谁</h2>
+  <p>网上叫「深度碎片」，GitHub 账号是 <a href="https://github.com/EmbraceLife" target="_blank" rel="noopener">EmbraceLife</a>（2014 年注册，到现在 190 个公开仓库）。名字的意思是：把很大的东西拆成碎片，一块一块啃下去——数学、统计、深度学习、编程语言，都是这么学的。</p>
+  <p>我最喜欢的状态不是「会用某个库」，而是「知道它背后在做什么」。所以我的仓库里，学习笔记和小工具往往长得比正式项目还认真：<em>shendusuipian</em> 是一个把统计变成可以背下来的东西的小站，被 284 个人点过 star；<em>aoc-hanzi-bpl</em> 用一门纯汉字写成的编程语言，把 Advent of Code 的题一道一道从头解出来。</p>
+
+  <h2>我推崇的</h2>
+  <p><strong>Jeremy Howard</strong> 和他的 <strong>fast.ai</strong> —— 「先做出能跑的东西，再回头理解为什么」，这套学法改变了我看技术的方式。后来他在 <strong>Answer.AI</strong> 继续做同一件事：让 AI 真的帮人把事做完，而不只是演示。</p>
+  <p><strong>SolveIt</strong> 的 Discord 社区（<a href="https://solve.it.com/" target="_blank" rel="noopener">solve.it.com</a>）——我是里面的一名成员。那是一个少见的地方：一群人真的在讨论「人怎么和 AI 配合」，而不是只讨论模型参数。我不少工具的第一版，都是在那个社区里被问出来的。</p>
+
+  <h2>我做过的一些 web apps</h2>
+
+  <div class="card">
+    <h3><a href="https://github.com/EmbraceLife/echo-read" target="_blank" rel="noopener">echo-read</a><span class="tag">就是你正在用的这个</span></h3>
+    <p>有声书精读器：逐句跟读、点词写注释、复习台、定时播放与黑屏。纯静态、零依赖，跑在自己机器上。</p>
+  </div>
+
+  <div class="card">
+    <h3><a href="https://github.com/EmbraceLife/aoc-hanzi-bpl" target="_blank" rel="noopener">aoc-hanzi-bpl</a></h3>
+    <p>用汉字 BPL（一门把程序写成中文的编程语言）解 Advent of Code。每一题都从头解释、从头解，带逐步执行的可视化和一份很长的进展日志。</p>
+  </div>
+
+  <div class="card">
+    <h3><a href="https://github.com/EmbraceLife/shendusuipian" target="_blank" rel="noopener">shendusuipian</a></h3>
+    <p>「To know stats by heart」——把统计学里那些必须条件反射般反应过来的东西，做成能反复练的小站。</p>
+  </div>
+
+  <div class="card">
+    <h3><a href="https://github.com/EmbraceLife/solveit-canvas" target="_blank" rel="noopener">solveit-canvas</a> · <a href="https://github.com/EmbraceLife/solveit-voice" target="_blank" rel="noopener">solveit-voice</a></h3>
+    <p>两个给 SolveIt 加能力的浏览器扩展：一个让你在页面上随手画、把手写草图直接发给 AI；一个让你用嘴指挥 AI 写代码，手不用离开键盘。</p>
+  </div>
+
+  <div class="card">
+    <h3><a href="https://github.com/EmbraceLife/michael-coldbeck-site" target="_blank" rel="noopener">michael-coldbeck-site</a></h3>
+    <p>给一位作者做的文集站：静态、无框架，靠一套自制的脚本把文稿变成可读的网页。</p>
+  </div>
+
+  <div class="card">
+    <h3><a href="https://github.com/EmbraceLife/fastai_courses_translation_EN2CN" target="_blank" rel="noopener">fastai_courses_translation_EN2CN</a></h3>
+    <p>社区项目：把 fast.ai 的视频课翻译成中文，让中文读者不用先过语言这一关。</p>
+  </div>
+
+  <p class="note">更多东西都在 <a href="https://github.com/EmbraceLife?tab=repositories" target="_blank" rel="noopener">GitHub 仓库列表</a>里，一百九十个，绝大多数是学习留下的痕迹。</p>
+
+  <div class="rule"></div>
+
+  <h2>这个站的边界</h2>
+  <p class="note">EchoRead 不提供任何书和音频。它只负责把你合法拥有的音频与文本，排成能听、能读、能写的界面；仓库里一个字的有版权内容都没有，自带的那 72 秒样带是公版文本加本机合成。</p>
+
+  <div class="links">
+    <a href="https://github.com/EmbraceLife/echo-read" target="_blank" rel="noopener">项目仓库</a>
+    <a href="https://github.com/EmbraceLife" target="_blank" rel="noopener">我的 GitHub</a>
+    <a href="https://solve.it.com/" target="_blank" rel="noopener">SolveIt Discord</a>
+    <a href="index.html">回到 EchoRead</a>
+  </div>
+
+</div>
+</body>
+</html>

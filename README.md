@@ -40,6 +40,8 @@ bash start.sh            # 默认 http://localhost:8793
 
 ![复习台](docs/review.png)
 
+顶栏右侧有 `关于` 和 `GitHub` 两个入口：前者是作者自我介绍页（`about.html`），后者直接跳这个仓库。
+
 ## 换成你自己的有声书
 
 样例只是让你先跑起来。换成你自己的书，是四步：
