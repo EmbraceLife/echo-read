@@ -116,15 +116,17 @@
     hlCycle: false        // 每句换一种颜色
   };
 
-  /* 当前句高亮用的七种颜色：都挑亮的、暖的，孩子一眼分得清 */
+  /* 当前句高亮用的七种颜色：都挑亮的、暖的，孩子一眼分得清。
+     ik = 亮底上的字色，ikD = 暗底上的字色；都给的是这一色的对头色
+     （黄配靛蓝、蓝配橙红……），这样底色和字之间永远拉得开，不会糊成一片。 */
   const HL_COLORS = [
-    { n: '黄',   c: '#FFD54A' },
-    { n: '橙',   c: '#FF9B3D' },
-    { n: '粉',   c: '#FF6F91' },
-    { n: '绿',   c: '#3FCF8E' },
-    { n: '蓝',   c: '#3FB8F0' },
-    { n: '紫',   c: '#9B7BF6' },
-    { n: '珊瑚', c: '#FF7A5C' }
+    { n: '黄',   c: '#FFD54A', ik: '#3727B8', ikD: '#A9C4FF' },
+    { n: '橙',   c: '#FF9B3D', ik: '#1F3FD8', ikD: '#9FC7FF' },
+    { n: '粉',   c: '#FF6F91', ik: '#00796B', ikD: '#7DF0DA' },
+    { n: '绿',   c: '#3FCF8E', ik: '#B0126B', ikD: '#FF9DD3' },
+    { n: '蓝',   c: '#3FB8F0', ik: '#C93A06', ikD: '#FFB88A' },
+    { n: '紫',   c: '#9B7BF6', ik: '#6C8A00', ikD: '#DCEB84' },
+    { n: '珊瑚', c: '#FF7A5C', ik: '#0072C6', ikD: '#8FD8FF' }
   ];
 
   function hexA(hex, a) {
@@ -497,10 +499,13 @@
       const line = lines[i];
       const cur = Number(line.dataset.i) === S.hi;
       if (cur) {
+        const col = HL_COLORS[hlIdx()];
         line.style.setProperty('--hl', c);
+        line.style.setProperty('--hl-ink', dark ? col.ikD : col.ik);
         line.style.background = hexA(c, dark ? 0.26 : 0.17);
       } else {
         line.style.removeProperty('--hl');
+        line.style.removeProperty('--hl-ink');
         line.style.background = '';
       }
       line.classList.toggle('cur', cur);

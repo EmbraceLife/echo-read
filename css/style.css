@@ -91,7 +91,7 @@ body{
   opacity:.62; transition:opacity .18s ease, color .18s ease;
   text-wrap:pretty;
 }
-.line.cur{opacity:1; font-weight:600; border-left-color:var(--hl,#8A2B2B); border-radius:8px;}
+.line.cur{opacity:1; font-weight:600; border-left-color:var(--hl,#8A2B2B); border-radius:8px; color:var(--hl-ink,inherit);}
 .line.sel{opacity:1; background:var(--accent-soft);}
 
 .tok{
