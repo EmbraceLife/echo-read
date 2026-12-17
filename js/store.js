@@ -5,6 +5,9 @@
    ------------------------------------------------------------------ */
 const HPStore = (function () {
 
+  /* 只有本地 serve.py 才做磁盘镜像；GitHub Pages 这类纯静态托管没有写入口 */
+  const LOCAL_SERVER = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(location.host);
+
   const K_NOTES = 'hp-notes-v1';
   const K_BACKUP = 'hp-notes-backup-v1';
   const K_SET = 'hp-settings-v1';
@@ -66,6 +69,7 @@ const HPStore = (function () {
 
   function pushMirror(beacon) {
     if (suppressMirror) return;
+    if (!LOCAL_SERVER) { syncState = 'local'; return; }
     const text = docText();
 
     if (beacon && navigator.sendBeacon) {
@@ -109,6 +113,7 @@ const HPStore = (function () {
 
   /* ---------------- 启动时读回磁盘那份（文件更新就用文件） ---------------- */
   function hydrate(cb) {
+    if (!LOCAL_SERVER) { if (cb) cb(); return; }
     fetch('data/notes.json?ts=' + Date.now(), { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (doc) {
