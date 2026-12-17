@@ -61,7 +61,6 @@ sync_public_quiet() {
     fi
   fi
 
-  git -C "$pub" fetch -q origin 2>/dev/null || true
   ahead="$(git -C "$pub" rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
   if [ "${ahead:-0}" = "0" ]; then
     [ -z "$dirty" ] && echo "    公开仓库没有变化"
