@@ -1,0 +1,23 @@
+# ---- 你自己的东西，不进仓库 ----
+# 音频（自带的公版样例除外）
+audio/**/*.mp3
+!audio/sample/*.mp3
+audio/**/*.m4a
+audio/**/*.wav
+
+# 原始转写
+data/raw/**/*.json
+
+# 注释与备份（App 自动生成）
+data/notes.json
+data/notes.prev.json
+
+# 由 tools/build_data.py 生成的句子数据（原文多半有版权，默认不提交；样例除外）
+data/*/*.sentences.json
+!data/sample/*.sentences.json
+data/book*/
+
+# ---- 编辑器 / 系统 ----
+.DS_Store
+__pycache__/
+*.pyc

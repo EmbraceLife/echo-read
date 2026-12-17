@@ -1,0 +1,15 @@
+{
+ "book": "ALICE-DEMO",
+ "title": "Alice's Adventures in Wonderland (public-domain sample)",
+ "leadMs": 500,
+ "chapters": [
+  {
+   "chapter": 1,
+   "title": "Down the Rabbit-Hole (sample)",
+   "audio": "audio/sample/alice-01.mp3",
+   "data": "data/sample/alice-01.sentences.json",
+   "duration": 72.81,
+   "count": 10
+  }
+ ]
+}

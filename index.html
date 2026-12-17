@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+  <link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>EchoRead · 回声阅读</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header id="top">
+  <div class="top-left">
+    <select id="chapterSelect" aria-label="章节"></select>
+    <span id="chapterTitle" class="dim small"></span>
+  </div>
+  <div class="top-mid">
+    <input type="number" id="durIn" class="top-num" min="1" max="60" step="1" value="30" aria-label="听多少分钟" title="听多少分钟（1–60）">
+    <span class="top-unit">分</span>
+    <select id="repSel" class="top-sel" aria-label="重复几轮" title="重复几轮">
+      <option value="1">×1</option>
+      <option value="2">×2</option>
+      <option value="3">×3</option>
+      <option value="5">×5</option>
+    </select>
+    <button id="timerBtn" class="chip">▶ 开始</button>
+    <button id="blackBtn" class="chip" title="黑屏（只留声音）">◐ 黑屏</button>
+    <span id="timerInfo" class="dim small hidden"></span>
+  </div>
+  <div class="top-right">
+    <span id="timecode" class="mono small">0:00 / 0:00</span>
+    <button id="speedBtn" class="chip">0.9x</button>
+    <button id="helpBtn" class="chip icon" aria-label="快捷键" title="快捷键">⌨</button>
+    <button id="gearBtn" class="chip icon" aria-label="设置">⚙</button>
+  </div>
+</header>
+
+<!-- 复习播放进度条（从复习台点播放后出现，只在主页显示） -->
+<div id="plBar" class="plbar hidden">
+  <span id="plText" class="small"></span>
+  <button id="plStop" class="chip icon" aria-label="停止复习播放">✕ 停止</button>
+</div>
+
+<main id="stage" aria-live="polite"></main>
+
+<footer id="bottom">
+  <button id="prevBtn" class="nav" aria-label="上一句">◀</button>
+  <button id="repeatBtn" class="nav" aria-label="重读本句">⟲</button>
+  <button id="playBtn" class="play" aria-label="播放/暂停">▶</button>
+  <button id="nextBtn" class="nav" aria-label="下一句">▶</button>
+
+  <div class="subbar">
+    <button id="loop3Btn" class="chip">循环 3 遍</button>
+    <button id="bookBtn" class="chip">复习台</button>
+    <button id="markBtn" class="chip">标记短语</button>
+    <span id="stats" class="dim tiny"></span>
+  </div>
+</footer>
+
+<!-- 词卡 -->
+<div id="sheet" class="sheet hidden">
+  <div class="sheet-head">
+    <div>
+      <div id="sheetWord" class="sheet-word"></div>
+      <div id="sheetMeta" class="dim tiny"></div>
+    </div>
+    <button id="sheetClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <div id="sheetEdit">
+    <textarea id="sheetNote" rows="5" placeholder="把豆包给的 Markdown 贴进来……&#10;⌘/Ctrl + Enter 渲染成排版，Esc 关闭"></textarea>
+  </div>
+  <div id="sheetView" class="hidden">
+    <div id="sheetViewBody" class="md md-pane"></div>
+  </div>
+  <div class="kinds" id="kinds">
+    <button data-kind="生词" class="chip k">生词</button>
+    <button data-kind="表达" class="chip k">表达</button>
+    <button data-kind="语法" class="chip k">语法</button>
+    <button data-kind="待补" class="chip k">待补</button>
+  </div>
+  <div class="kinds kinds-more" id="kindsMore">
+    <span class="k-label dim tiny">附加</span>
+    <button data-tag="幽默" class="chip k">幽默</button>
+    <button data-tag="启发" class="chip k">启发</button>
+  </div>
+  <div class="sheet-actions">
+    <button id="actRender" class="chip">渲染 Markdown</button>
+    <button id="actEdit" class="chip hidden">编辑</button>
+    <button id="actReplay" class="chip">▶ 从这句重听</button>
+    <button id="actLoop" class="chip">🔁 连听 3 遍</button>
+    <button id="actOcc" class="chip hidden">本章还有 0 处</button>
+    <button id="actDel" class="chip danger hidden">删除</button>
+  </div>
+</div>
+
+<!-- 设置 -->
+<div id="panel" class="panel hidden">
+  <div class="panel-head">
+    <span>设置</span>
+    <button id="panelClose" class="chip icon">✕</button>
+  </div>
+  <div class="panel-body">
+    <label class="row"><span>文字领先声音</span>
+      <select id="setLead">
+        <option value="0">0 秒（同时）</option>
+        <option value="0.3">0.3 秒</option>
+        <option value="0.5">0.5 秒</option>
+      </select>
+    </label>
+    <label class="row"><span>一屏显示几句</span>
+      <select id="setWin">
+        <option value="3">3 句</option>
+        <option value="4">4 句</option>
+        <option value="5">5 句</option>
+      </select>
+    </label>
+    <label class="row"><span>每句复习几遍</span>
+      <input type="number" id="setEach" class="num" min="1" max="10" step="1" value="3">
+    </label>
+    <label class="row"><span>字号</span>
+      <select id="setFont">
+        <option value="0.9">小</option>
+        <option value="1">中</option>
+        <option value="1.15">大</option>
+      </select>
+    </label>
+    <label class="row"><span>深色模式</span>
+      <input type="checkbox" id="setDark">
+    </label>
+    <div class="row"><span>播放速度档位</span>
+      <div class="rates" id="rateInputs"></div>
+    </div>
+    <p class="dim tiny">顶栏那个「0.9x」会在这四个值里轮着切。直接改这里就行，改完自动记住。</p>
+    <div class="row split">
+      <button id="exportBtn" class="chip">⬇ 导出注释</button>
+      <button id="importBtn" class="chip">⬆ 导入注释</button>
+    </div>
+    <div class="row split">
+      <button id="clearBtn" class="chip danger">清空全部注释</button>
+    </div>
+    <p class="dim tiny">注释存在本机浏览器里。换设备时用导出/导入的 JSON 文件搬过去。</p>
+  </div>
+  <input type="file" id="importFile" accept="application/json" class="hidden">
+</div>
+
+<!-- 悬停小窗（鼠标停在有注释的词上才出现） -->
+<div id="tip" class="tip hidden">
+  <div class="tip-head">
+    <span id="tipWord" class="tip-word"></span>
+    <span id="tipKind" class="dim tiny"></span>
+  </div>
+  <div id="tipBody" class="md tip-body"></div>
+  <div class="tip-foot dim tiny">滚轮往下看 · 点这个词可以打开完整卡片</div>
+</div>
+
+<!-- 复习台（原「生词本」：词、句、标签筛选、搜索、筛选播放） -->
+<div id="book" class="panel hidden">
+  <div class="panel-head">
+    <span>复习台</span>
+    <span class="dim tiny" id="bookCount"></span>
+    <button id="bookClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <div class="panel-body">
+    <div class="book-tools">
+      <input id="bookSearch" type="search" placeholder="搜词、搜句子（全书正文一起搜；多个词用空格，如 good for）" autocomplete="off">
+      <div class="book-modes">
+        <button id="bookMode" class="chip" aria-pressed="false">Keyword 精确</button>
+        <span id="bookModeHint" class="dim tiny">子串命中：缺一个字母就搜不到</span>
+      </div>
+    </div>
+    <div id="bookFilters" class="filters"></div>
+    <div class="book-play">
+      <button id="pbOnce" class="chip">▶ 播一遍</button>
+      <button id="pbLoop" class="chip">🔁 循环</button>
+      <button id="pbEach" class="chip">③ 每句 3 遍</button>
+      <span id="pbInfo" class="dim tiny"></span>
+    </div>
+    <div id="bookList" class="book-list"></div>
+  </div>
+</div>
+
+<!-- 快捷键悬停面板 -->
+<div id="keysPanel" class="keys-panel hidden">
+  <div class="keys-title">快捷键</div>
+  <div class="keys-row"><span class="kbd">→</span><span class="desc">下一句</span></div>
+  <div class="keys-row"><span class="kbd">←</span><span class="desc">上一句</span></div>
+  <div class="keys-row"><span class="kbd">空格</span><span class="desc">播放 / 暂停</span></div>
+  <div class="keys-row"><span class="kbd">L</span><span class="desc">本句循环 3 遍</span></div>
+  <div class="keys-row"><span class="kbd">Esc</span><span class="desc">关闭当前面板 / 词卡</span></div>
+  <div class="keys-row"><span class="kbd">⌘/Ctrl + 回车</span><span class="desc">词卡里渲染 Markdown</span></div>
+  <div class="keys-row"><span class="kbd">S</span><span class="desc">打开 / 关闭设置（⌘ , 也行）</span></div>
+  <div class="keys-row"><span class="kbd">R</span><span class="desc">打开 / 关闭复习台</span></div>
+  <div class="keys-row"><span class="kbd">P</span><span class="desc">标记短语（再按 P 取消）</span></div>
+  <div class="keys-row"><span class="kbd">按住 ◀ ▶</span><span class="desc">连续跳句</span></div>
+  <p class="keys-note dim tiny">在搜索框 / 文本框里打字时，方向键和空格不触发上面的快捷键。</p>
+</div>
+
+<div id="blackout" class="blackout hidden" aria-label="黑屏中，点一下退出"></div>
+
+<div id="toast" class="toast hidden"></div>
+<div id="hint" class="hint hidden"></div>
+
+<script src="js/text.js"></script>
+<script src="js/md.js"></script>
+<script src="js/store.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""EchoRead（回声阅读）的本地静态服务（只为这个 App 服务，不做通用工具）。
+
+和 `python3 -m http.server` 的差别有三点，每一点都是这个 App 真正需要的：
+
+  1. **支持 Range / 206**。点第 300 句要 seek 到 20 分钟处，浏览器会发
+     `Range: bytes=12000000-`。python 自带的 http.server 不懂这个，只能先把
+     整段 30MB 的 mp3 发完，浏览器才能跳 —— 跳句会有明显卡顿。
+  2. **Cache-Control: no-store**。改完 css / js 刷新立刻生效，不用清缓存。
+  3. **补齐 MIME**。.mp3 要按 audio/mpeg 发，.json 要按 application/json 发。
+
+用法：
+    python3 serve.py 8793 .          # 只给本机用（绑 127.0.0.1）
+    LAN=1 python3 serve.py 8793 .    # 给同一个 Wi-Fi 下的手机 / pad 用（绑 0.0.0.0）
+    python3 serve.py 8793 ~/Desktop/bpl_web_apps/hp_english_learning
+"""
+import os
+import re
+import sys
+import json
+import shutil
+import mimetypes
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+mimetypes.add_type("audio/mpeg", ".mp3")
+mimetypes.add_type("application/json", ".json")
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/png", ".png")
+
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8793
+ROOT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.getcwd()
+
+# 默认只听本机；LAN=1 时同时听局域网，手机、pad 才连得进来。
+HOST = "0.0.0.0" if os.environ.get("LAN") == "1" else "127.0.0.1"
+
+
+def lan_ip():
+    """问系统要一个本机在局域网里的地址，不发任何数据。"""
+    try:
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 53))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return None
+
+CHUNK = 64 * 1024
+RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+class Handler(SimpleHTTPRequestHandler):
+    """静态文件 + Range 支持 + 禁缓存。"""
+
+    protocol_version = "HTTP/1.1"
+    timeout = 5                 # 空闲超过 5 秒就断开，别留一堆挂着的线程
+    _sent = None
+
+    # ---------- 记录已发出的头，避免重复 ----------
+    def send_header(self, key, value):
+        if self._sent is None:
+            self._sent = set()
+        self._sent.add(key.lower())
+        super().send_header(key, value)
+
+    def end_headers(self):
+        sent = self._sent or set()
+        if "cache-control" not in sent:
+            self.send_header("Cache-Control", "no-store, must-revalidate")
+        if "accept-ranges" not in sent:
+            self.send_header("Accept-Ranges", "bytes")
+        super().end_headers()
+
+    # ---------- GET 入口：有 Range 就走 206 ----------
+    def do_GET(self):
+        self._sent = None
+        rng = self.headers.get("Range")
+        path = self.translate_path(self.path)
+        if rng and os.path.isfile(path):
+            m = RANGE_RE.match(rng.strip())
+            if m:
+                return self._send_range(path, m)
+        return super().do_GET()
+
+    def _send_range(self, path, m):
+        size = os.path.getsize(path)
+        a, b = m.group(1), m.group(2)
+
+        if a == "":                                 # bytes=-500 取末尾
+            if b == "":
+                return super().do_GET()
+            start, end = max(0, size - int(b)), size - 1
+        else:
+            start = int(a)
+            end = int(b) if b else size - 1
+            if end >= size:
+                end = size - 1
+
+        if start > end or start >= size:            # 超范围
+            self.send_response(416)
+            self.send_header("Content-Range", "bytes */%d" % size)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(path) or "application/octet-stream")
+        self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+
+        left = end - start + 1
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                while left > 0:
+                    data = f.read(min(CHUNK, left))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    left -= len(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                    # 浏览器拖动 seek 会主动掐断，正常
+
+    # ---------- 浏览器直接关连接时不要吐 traceback ----------
+    # HTTP/1.1 会保持长连接，过一会儿浏览器自己关掉；python 自带的实现
+    # 会把 ConnectionResetError 一路抛到线程里，终端上刷一片红字。
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError, TimeoutError):
+            self.close_connection = True
+
+    # ---------- POST /api/notes：注释镜像到磁盘（只这一个写入口） ----------
+    NOTES_PATH = os.path.join(ROOT, "data", "notes.json")
+    NOTES_PREV = os.path.join(ROOT, "data", "notes.prev.json")
+    MAX_BODY = 16 * 1024 * 1024
+
+    def _reply_json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self._sent = None
+        if self.path.split("?")[0].rstrip("/") != "/api/notes":
+            return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._reply_json(411, {"ok": False, "error": "need Content-Length"})
+        if length <= 0:
+            return self._reply_json(411, {"ok": False, "error": "empty body"})
+        if length > self.MAX_BODY:
+            return self._reply_json(413, {"ok": False, "error": "body too large"})
+
+        raw = self.rfile.read(length)
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            return self._reply_json(400, {"ok": False, "error": "bad json: %s" % e})
+        if not isinstance(doc, dict) or not isinstance(doc.get("entries"), dict):
+            return self._reply_json(400, {"ok": False, "error": "need {entries:{}}"})
+
+        d = os.path.dirname(self.NOTES_PATH)
+        os.makedirs(d, exist_ok=True)
+        tmp = self.NOTES_PATH + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(doc, f, ensure_ascii=False, indent=2)
+            if os.path.isfile(self.NOTES_PATH):
+                shutil.copyfile(self.NOTES_PATH, self.NOTES_PREV)   # 留上一版
+            os.replace(tmp, self.NOTES_PATH)                        # 原子替换
+        except Exception as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._reply_json(500, {"ok": False, "error": "write failed: %s" % e})
+
+        return self._reply_json(200, {"ok": True, "entries": len(doc["entries"])})
+
+    # ---------- 日志：只报错误，正常请求不刷屏 ----------
+    def log_message(self, fmt, *args):
+        msg = fmt % args
+        if " 200 " in msg or " 206 " in msg or " 304 " in msg:
+            return
+        if "favicon" in msg:
+            return
+        sys.stderr.write("  ! " + msg + "\n")
+
+
+def main():
+    os.chdir(ROOT)
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    srv.daemon_threads = True
+    print("  EchoRead 已启动：http://localhost:%d" % PORT, flush=True)
+    if HOST == "0.0.0.0":
+        ip = lan_ip()
+        if ip:
+            print("  手机 / pad（同一个 Wi-Fi）：http://%s:%d" % (ip, PORT), flush=True)
+        else:
+            print("  手机 / pad：用本机的局域网地址 + 端口 %d" % PORT, flush=True)
+    print("  根目录：%s" % ROOT, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n  已停止。", flush=True)
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

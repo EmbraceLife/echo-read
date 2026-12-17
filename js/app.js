@@ -1,0 +1,2170 @@
+/* ------------------------------------------------------------------
+   app.js —— 主控
+   状态机只有三个：paused / playing / (looping 是 playing 的附加属性)
+   ------------------------------------------------------------------ */
+(function () {
+
+  const el = {
+    stage: document.getElementById('stage'),
+    chapterSelect: document.getElementById('chapterSelect'),
+    chapterTitle: document.getElementById('chapterTitle'),
+    timecode: document.getElementById('timecode'),
+    speedBtn: document.getElementById('speedBtn'),
+    gearBtn: document.getElementById('gearBtn'),
+    prevBtn: document.getElementById('prevBtn'),
+    nextBtn: document.getElementById('nextBtn'),
+    repeatBtn: document.getElementById('repeatBtn'),
+    playBtn: document.getElementById('playBtn'),
+    loop3Btn: document.getElementById('loop3Btn'),
+    bookBtn: document.getElementById('bookBtn'),
+    markBtn: document.getElementById('markBtn'),
+    stats: document.getElementById('stats'),
+    sheet: document.getElementById('sheet'),
+    sheetWord: document.getElementById('sheetWord'),
+    sheetMeta: document.getElementById('sheetMeta'),
+    sheetNote: document.getElementById('sheetNote'),
+    sheetClose: document.getElementById('sheetClose'),
+    sheetEdit: document.getElementById('sheetEdit'),
+    sheetView: document.getElementById('sheetView'),
+    sheetViewBody: document.getElementById('sheetViewBody'),
+    actRender: document.getElementById('actRender'),
+    actEdit: document.getElementById('actEdit'),
+    tip: document.getElementById('tip'),
+    tipWord: document.getElementById('tipWord'),
+    tipKind: document.getElementById('tipKind'),
+    tipBody: document.getElementById('tipBody'),
+    kinds: document.getElementById('kinds'),
+    actReplay: document.getElementById('actReplay'),
+    actLoop: document.getElementById('actLoop'),
+    actOcc: document.getElementById('actOcc'),
+    actDel: document.getElementById('actDel'),
+    panel: document.getElementById('panel'),
+    panelClose: document.getElementById('panelClose'),
+    setLead: document.getElementById('setLead'),
+    setWin: document.getElementById('setWin'),
+    setFont: document.getElementById('setFont'),
+    setDark: document.getElementById('setDark'),
+    rateInputs: document.getElementById('rateInputs'),
+    exportBtn: document.getElementById('exportBtn'),
+    importBtn: document.getElementById('importBtn'),
+    importFile: document.getElementById('importFile'),
+    clearBtn: document.getElementById('clearBtn'),
+    book: document.getElementById('book'),
+    bookClose: document.getElementById('bookClose'),
+    bookList: document.getElementById('bookList'),
+    bookCount: document.getElementById('bookCount'),
+    bookSearch: document.getElementById('bookSearch'),
+    setEach: document.getElementById('setEach'),
+    durIn: document.getElementById('durIn'),
+    repSel: document.getElementById('repSel'),
+    timerBtn: document.getElementById('timerBtn'),
+    blackBtn: document.getElementById('blackBtn'),
+    timerInfo: document.getElementById('timerInfo'),
+    blackout: document.getElementById('blackout'),
+    bookMode: document.getElementById('bookMode'),
+    bookModeHint: document.getElementById('bookModeHint'),
+    bookFilters: document.getElementById('bookFilters'),
+    pbOnce: document.getElementById('pbOnce'),
+    pbLoop: document.getElementById('pbLoop'),
+    pbEach: document.getElementById('pbEach'),
+    pbInfo: document.getElementById('pbInfo'),
+    kindsMore: document.getElementById('kindsMore'),
+    plBar: document.getElementById('plBar'),
+    plText: document.getElementById('plText'),
+    plStop: document.getElementById('plStop'),
+    helpBtn: document.getElementById('helpBtn'),
+    keysPanel: document.getElementById('keysPanel'),
+    toast: document.getElementById('toast'),
+    hint: document.getElementById('hint')
+  };
+
+  /* 标签体系：kind 是主类（四选一），tags 是附加标签（可多选，跟主类共存） */
+  const MAIN_KINDS = ['生词', '表达', '语法', '待补'];
+  const EXTRA_TAGS = ['幽默', '启发'];
+  const FILTERS = ['全部'].concat(MAIN_KINDS, EXTRA_TAGS);
+
+  const audio = new Audio();
+  audio.preload = 'auto';
+
+  const S = {
+    index: null,          // data/index.json
+    ch: null,             // 当前章数据
+    chapIndex: null,      // 匹配结果
+    hi: 0,                // 当前句
+    ws: null,             // 窗口起点
+    playing: false,
+    rate: 0.9,
+    rates: [0.75, 0.9, 1, 1.15],
+    lead: 0.5,            // 秒
+    win: 4,
+    font: 1,
+    loop: null,           // {a,b,left}
+    only: null,           // 只播这一句就停（点词 / 单句重听的边界）
+    pending: null,        // 刚 seek 完的落点，等它生效
+    touched: false,       // 用户碰过正文没有
+    sel: null,            // {si, a, b}
+    sheet: null,
+    lastSave: 0,
+    filters: [],          // 复习台选中的标签（空数组 = 全部）
+    q: '',                // 复习台搜索词
+    bookRows: null,       // 复习台当前显示的结果（搜索时播放队列就用它）
+    each: 3,              // 复习「每句 N 遍」里的 N（设置里可改）
+    searchMode: 'keyword' // keyword 精确 / fuzzy 模糊
+  };
+
+  /* 定时播放：从当前这句开始，按媒体时间听 N 分钟，重复 R 轮 */
+  const TMR = {
+    on: false, startCh: 1, startSi: 0,
+    dur: 0, rounds: 1, round: 1,
+    played: 0, lastCT: null, self: false
+  };
+  let wakeLock = null;
+
+  // 全书文本 + 索引缓存：第一次打开复习台才建，之后复用
+  let BOOK = null;        // { chSegs:{ch:[seg]}, chMarks:{ch:[marks]}, index:Map, built }
+  // 复习播放列表（跨章按书里顺序播）
+  const PL = { list: [], i: 0, mode: 'once', eachLeft: 0, running: false, tag: '' };
+
+  /* ==================== 听错词校正表 ====================
+     data/corrections.json 是唯一真相：raw transcript 一个字不动，只在这里
+     登记 from → to。打开某一章时先套表、再分词，所以正文、悬停小窗、
+     搜索和全书索引看到的都是修正后的写法；句子编号与时间轴不受影响。 */
+  const CORR = { items: [], byCh: Object.create(null), ready: false };
+
+  function corrEsc(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+  function corrRe(from) {
+    // 前后不能接字母/数字/连字符，避免 undersley 把 undersleyish 也吃掉
+    return new RegExp('(^|[^A-Za-z0-9\'’-])(' + corrEsc(from) + ')(?=$|[^A-Za-z0-9\'’-])', 'gi');
+  }
+
+  function corrOnce(str, it) {
+    return String(str || '').replace(corrRe(it.from), function (m, p1) { return p1 + it.to; });
+  }
+
+  function corrApply(text, ch) {
+    if (!CORR.ready || !text) return text;
+    const list = (CORR.byCh['*'] || []).concat(CORR.byCh[ch] || []);
+    if (!list.length) return text;
+    let out = text;
+    list.forEach(function (it) { out = corrOnce(out, it); });
+    return out;
+  }
+
+  function loadCorrections(cb) {
+    fetch('data/corrections.json', { cache: 'no-cache' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (doc) {
+        const items = ((doc && doc.items) || []).filter(function (it) {
+          return it && it.from && it.to && it.from !== it.to;
+        });
+        // 长的先套，短的后套（短语优先）
+        items.sort(function (a, b) { return String(b.from).length - String(a.from).length; });
+        CORR.items = items;
+        CORR.byCh = Object.create(null);
+        items.forEach(function (it) {
+          const k = (it.ch == null || it.ch === '*' || it.ch === 'all') ? '*' : Number(it.ch);
+          (CORR.byCh[k] = CORR.byCh[k] || []).push(it);
+        });
+        CORR.ready = true;
+        if (cb) cb();
+      })
+      .catch(function (e) {
+        console.warn('corrections.json 没读到，按原文显示', e);
+        CORR.ready = true;
+        if (cb) cb();
+      });
+  }
+
+  /* 之前写在错词上的注释，搬到改对之后的 key 上 */
+  function corrAliasMigrate() {
+    CORR.items.forEach(function (it) {
+      [['w:', 'w:'], ['p:', 'p:']].forEach(function (pre) {
+        const from = pre[0] + it.from.toLowerCase();
+        const to = pre[1] + it.to.toLowerCase();
+        const e = HPStore.getEntry(from);
+        if (!e || HPStore.getEntry(to)) return;
+        HPStore.aliasKey(from, to, corrOnce(e.display || it.from, it));
+      });
+    });
+  }
+
+  /* 复习时「每句几遍」：只认 1–10 的整数，坏了回到 3 */
+  function clampEach(v) {
+    const n = Math.round(Number(v));
+    if (!isFinite(n)) return 3;           // 空着 / 乱写文字 → 回到默认 3
+    return Math.max(1, Math.min(10, n));  // 超出范围夹到 1 或 10
+  }
+  function refreshEachLabel() {
+    if (el.pbEach) el.pbEach.textContent = '每句 ' + S.each + ' 遍';
+  }
+
+  /* 搜索模式：keyword 精确 / fuzzy 模糊（两档，不引入模型） */
+  function refreshModeUI() {
+    const fz = S.searchMode === 'fuzzy';
+    el.bookMode.textContent = fz ? 'Fuzzy 模糊' : 'Keyword 精确';
+    el.bookMode.classList.toggle('on', fz);
+    el.bookMode.setAttribute('aria-pressed', fz ? 'true' : 'false');
+    el.bookModeHint.textContent = fz
+      ? '允许漏字母（缺几个字也能命中），结果按相似度排序'
+      : '子串命中：缺一个字母就搜不到';
+    el.bookSearch.placeholder = fz
+      ? '模糊搜：拼错/漏字母也行，如 dursly、gudfornuthin'
+      : '搜词、搜句子（全书正文一起搜；多个词用空格，如 good for）';
+  }
+
+  /* ==================== 工具 ==================== */
+  let toastTimer = null, hintTimer = null;
+
+  function toast(msg, ms) {
+    el.toast.textContent = msg;
+    el.toast.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.toast.classList.add('hidden'); }, ms || 2200);
+  }
+
+  function hint(msg) {
+    if (!msg) { el.hint.classList.add('hidden'); return; }
+    el.hint.textContent = msg;
+    el.hint.classList.remove('hidden');
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(function () { el.hint.classList.add('hidden'); }, 3600);
+  }
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+  /* ==================== 加载 ==================== */
+  let pendingChapter = 1;
+
+  function boot() {
+    const st = HPStore.settings();
+    S.rate = st.rate; S.lead = st.lead; S.win = st.win; S.font = st.font;
+    S.rates = normalizeRates(st.rates);
+    S.searchMode = (st.searchMode === 'fuzzy') ? 'fuzzy' : 'keyword';
+    S.each = clampEach(st.each);
+    el.durIn.value = clampDur(st.tmrMin == null ? 30 : st.tmrMin);
+    el.repSel.value = String([1, 2, 3, 5].indexOf(Number(st.tmrRounds)) >= 0 ? Number(st.tmrRounds) : 1);
+    el.setEach.value = S.each;
+    refreshEachLabel();
+    if (el.bookMode) refreshModeUI();     // 上次选的搜索模式，按钮一打开就亮对
+    document.documentElement.dataset.dark = st.dark ? '1' : '0';
+
+    el.speedBtn.textContent = fmtRate(S.rate);
+    buildRateInputs();
+    el.setLead.value = String(S.lead);
+    el.setWin.value = String(S.win);
+    el.setFont.value = String(S.font);
+    el.setDark.checked = !!st.dark;
+    audio.playbackRate = S.rate;
+
+    // 顺序：校正表 → 注释（可能从 data/notes.json 读回）→ 注释搬家 → 正文
+    loadCorrections(function () {
+      HPStore.hydrate(function () {
+        corrAliasMigrate();
+        loadIndex();
+      });
+    });
+  }
+
+  function loadIndex() {
+    fetch('data/index.json', { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (idx) {
+        S.index = idx;
+        if (idx.leadMs) S.lead = S.lead; // index 里的只作默认
+        buildChapterSelect();
+        const lastCh = parseInt(localStorage.getItem('hp-last-ch') || '1', 10) || 1;
+        loadChapter(pendingChapter || lastCh);
+      })
+      .catch(function (e) {
+        console.error(e);
+        el.stage.innerHTML = '<p class="dim">数据没加载出来。请用 start.sh 启动本地服务后访问，不要直接双击 index.html。</p>';
+      });
+  }
+
+  function buildChapterSelect() {
+    el.chapterSelect.innerHTML = '';
+    S.index.chapters.forEach(function (c) {
+      const o = document.createElement('option');
+      o.value = String(c.chapter);
+      o.textContent = '第 ' + c.chapter + ' 章 · ' + c.title;
+      el.chapterSelect.appendChild(o);
+    });
+  }
+
+  function loadChapter(n, opts) {
+    opts = opts || {};
+    // 手动换章（不是定时自己跳的）→ 定时取消，避免两套逻辑打架
+    if (TMR.on && !TMR.self) stopTMR('换章了，定时播放已取消');
+    const meta = S.index.chapters.find(function (c) { return c.chapter === n; });
+    if (!meta) return;
+    pendingChapter = n;
+    localStorage.setItem('hp-last-ch', String(n));
+    el.chapterSelect.value = String(n);
+    el.chapterTitle.textContent = meta.title;
+    el.stage.innerHTML = '<p class="dim">载入中…</p>';
+
+    fetch(meta.data + '?v=' + Date.now(), { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (doc) {
+        doc.segments.forEach(function (seg) { seg.text = corrApply(seg.text, n); });
+        S.ch = doc;
+        S.hi = 0; S.ws = null; S.loop = null; S.sel = null; S.only = null;
+        S.touched = false; S.pending = null;
+        rebuildIndex();
+
+        audio.src = doc.meta.audio;
+        audio.playbackRate = S.rate;
+
+        const pos = HPStore.getPos(n);
+        const start = (pos && pos > 5) ? pos : 0;
+        const seq = (S.loadSeq = (S.loadSeq || 0) + 1);
+
+        // 这个 30MB 的 mp3 元数据要等一会儿才到。如果用户已经先按了箭头，
+        // 再“恢复上次进度”就会把人拽回开头 —— 所以只要用户动过手，就不恢复了。
+        audio.addEventListener('loadedmetadata', onceSeek, { once: true });
+        function onceSeek() {
+          if (seq !== S.loadSeq) return;                 // 已经换了章
+
+          // 指定了要跳到哪一句（复习台跳转 / 复习播放换章）
+          if (opts.si != null) {
+            const si = clamp(opts.si, 0, doc.segments.length - 1);
+            const seg = doc.segments[si];
+            const target = clamp(Math.max(0, seg.start - S.lead), 0,
+              Math.max(0, (audio.duration || doc.meta.duration || 0) - 0.1));
+            audio.currentTime = target;
+            S.hi = si;
+            S.pending = { t: target, segStart: seg.start };
+            if (opts.single) S.only = si;
+            renderWindow(true);
+            updateAll();
+            if (opts.play && !S.playing) play();
+            else if (opts.play) startLoop();
+            return;
+          }
+
+          if (S.hi !== 0 || S.pending || S.touched) return;  // 用户已经自己动过手了
+          audio.currentTime = Math.min(start, (audio.duration || doc.meta.duration || 0) - 1);
+          S.hi = idxAt(audio.currentTime);
+          renderWindow(true);
+          if (start > 5) toast('已从 ' + HPText.fmtTime(start) + ' 继续');
+          updateAll();
+        }
+        if (audio.readyState >= 1) onceSeek();   // 缓存命中时事件可能已过去
+        renderWindow(true);
+        updateAll();
+        updateStats();
+      })
+      .catch(function (e) {
+        console.error(e);
+        el.stage.innerHTML = '<p class="dim">这一章的数据读不出来：' + meta.data + '</p>';
+      });
+  }
+
+  /* ==================== 匹配索引 ==================== */
+  function rebuildIndex() {
+    S.chapIndex = HPText.buildChapter(S.ch.segments, HPStore.entryMap(), HPStore.maxPhraseLen());
+  }
+
+  /* ==================== 时间 → 句子 ==================== */
+  function idxAt(t) {
+    const segs = S.ch.segments;
+    if (!segs.length) return 0;
+    if (t < segs[0].start) return 0;
+    let lo = 0, hi = segs.length - 1, ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (segs[mid].start <= t) { ans = mid; lo = mid + 1; }
+      else { hi = mid - 1; }
+    }
+    return ans;
+  }
+
+  /* ==================== 窗口计算 ==================== */
+  function calcWs(hi) {
+    const n = S.ch.segments.length;
+    const N = Math.min(S.win, n);
+    const maxWs = Math.max(0, n - N);
+    let ws = (S.ws === null) ? clamp(hi - 1, 0, maxWs) : S.ws;
+    const top = ws + 1;
+    const bottom = ws + N - 2;
+    if (hi < top) ws = Math.max(0, hi - 1);
+    else if (hi > bottom) ws = Math.max(0, hi - (N - 2));
+    return clamp(ws, 0, maxWs);
+  }
+
+  /* ==================== 渲染 ==================== */
+  function renderWindow(force) {
+    if (!S.ch) return;
+    const ws = calcWs(S.hi);
+    if (!force && ws === S.ws && el.stage.dataset.ready === '1') { paintHi(); return; }
+    S.ws = ws;
+    el.stage.dataset.ready = '1';
+
+    const n = Math.min(S.ch.segments.length, ws + S.win);
+    const frag = document.createDocumentFragment();
+    for (let i = ws; i < n; i++) frag.appendChild(buildLine(i));
+    el.stage.innerHTML = '';
+    el.stage.appendChild(frag);
+
+    paintHi();
+    fitFont();
+  }
+
+  function buildLine(i) {
+    const seg = S.ch.segments[i];
+    const line = document.createElement('div');
+    line.className = 'line';
+    line.dataset.i = String(i);
+
+    seg.tokens.forEach(function (tk, k) {
+      const sp = document.createElement('span');
+      sp.className = HPText.looksClickable(tk.raw) ? 'tok' : 'tok nohit';
+      sp.dataset.i = String(k);
+      sp.dataset.k = tk.key || '';
+      sp.textContent = tk.raw;
+      line.appendChild(sp);
+      if (k < seg.tokens.length - 1) line.appendChild(document.createTextNode(' '));
+    });
+
+    const marks = S.chapIndex.marks[i] || [];
+    marks.forEach(function (m) {
+      const entry = HPStore.getEntry(m.key);
+      if (!entry) return;
+      const cls = (entry.type === 'phrase') ? 'w-phrase'
+        : ((entry.note && entry.note.trim()) ? 'w-marked' : 'w-pending');
+      const spans = line.querySelectorAll('.tok');
+      for (let k = m.s; k <= m.e; k++) {
+        if (spans[k]) spans[k].classList.add(cls);
+      }
+      if (spans[m.s]) spans[m.s].dataset.key = m.key;
+    });
+
+    return line;
+  }
+
+  function paintHi() {
+    const lines = el.stage.querySelectorAll('.line');
+    for (let i = 0; i < lines.length; i++) {
+      const cur = Number(lines[i].dataset.i) === S.hi;
+      lines[i].classList.toggle('cur', cur);
+    }
+  }
+
+  function fitFont() {
+    const n = Math.min(S.win, (S.ch && S.ch.segments.length) || 1);
+    const avail = el.stage.clientHeight - 16;
+    let fs = clamp(Math.floor(avail / (n * 1.55)), 18, 46);
+    el.stage.style.setProperty('--fs', Math.round(fs * S.font) + 'px');
+    let guard = 0;
+    while (el.stage.scrollHeight > el.stage.clientHeight + 2 && fs > 14 && guard++ < 14) {
+      fs -= 2;
+      el.stage.style.setProperty('--fs', Math.round(fs * S.font) + 'px');
+    }
+  }
+
+  /* ==================== 播放控制 ==================== */
+  function play() {
+    audio.play().then(function () {
+      S.playing = true;
+      el.playBtn.textContent = '❚❚';
+      startLoop();
+    }).catch(function (e) { console.warn(e); });
+  }
+
+  function pause() {
+    audio.pause();
+    S.playing = false;
+    el.playBtn.textContent = '▶';
+  }
+
+  function toggle() { S.playing ? pause() : play(); }
+
+  let rafId = null;
+  function startLoop() {
+    if (rafId) return;
+    const step = function () {
+      if (!S.playing) { rafId = null; return; }
+      updateAll();
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+  }
+
+  function updateAll() {
+    if (!S.ch) return;
+    const t = audio.currentTime || 0;
+
+    // 循环判定（尾点提前 0.12 秒，不然最后一个音节会被吃掉）
+    if (S.loop && t >= S.loop.b - 0.12) {
+      const L = S.loop;
+      L.left--;
+      if (L.left > 0) {
+        audio.currentTime = L.a;
+      } else {
+        S.loop = null;
+        S.only = null;              // 循环收尾了，单句边界也一并撤掉
+        audio.currentTime = Math.max(0, L.b - 0.05);
+        pause();
+        toast('循环结束');
+      }
+    }
+
+    // 单句边界：点词 / 单句重听只播这一句，播完停在句尾，不顺着往下走
+    if (S.only !== null && !S.loop) {
+      const segOnly = S.ch.segments[S.only];
+      if (segOnly && audio.currentTime >= segOnly.end - 0.12) {
+        audio.currentTime = Math.max(0, segOnly.end - 0.06);
+        S.only = null;
+        pause();
+      }
+    }
+
+    // 复习播放：到句尾就交棒给下一句（每句 N 遍则先回句首再来一遍），跨章自动换章
+    if (PL.running && !S.loop && S.only === null) {
+      const segPl = S.ch.segments[S.hi];
+      if (segPl && audio.currentTime >= segPl.end - 0.12) {
+        if (PL.mode === 'each' && PL.eachLeft > 1) {
+          PL.eachLeft--;
+          audio.currentTime = Math.max(0, segPl.start - 0.05);
+          S.pending = { t: audio.currentTime, segStart: segPl.start };
+        } else {
+          if (PL.mode === 'each') PL.eachLeft = PL.eachN;
+          plNext();
+        }
+      }
+    }
+
+    if (S.pending) {
+      // 刚跳过来的这 0.5 秒还落在上一句的尾巴上，别把高亮拽回上一句。
+      // 等真的播/走到这一句开头再放手；暂停时一直挂着，屏上就一直是你要听的那句。
+      if (audio.currentTime > S.pending.segStart + 0.05) {
+        S.pending = null;
+      }
+    } else {
+      const hi = idxAt(audio.currentTime);
+      if (hi !== S.hi) { S.hi = hi; renderWindow(false); }
+    }
+
+    el.timecode.textContent =
+      HPText.fmtTime(audio.currentTime) + ' / ' +
+      HPText.fmtTime(isFinite(audio.duration) ? audio.duration : (S.ch.meta.duration || 0));
+
+    if (S.playing && !PL.running && Date.now() - S.lastSave > 4000) {
+      S.lastSave = Date.now();
+      HPStore.setPos(S.ch.meta.chapter, audio.currentTime);
+    }
+  }
+
+  /* ==================== 跳转 ==================== */
+  function goTo(i, opts) {
+    if (!S.ch) return;
+    opts = opts || {};
+    if (PL.running && !opts.keepPL) endPL('', { pause: false });   // 手动跳句 = 退出复习播放
+    i = clamp(i, 0, S.ch.segments.length - 1);
+    S.loop = null;              // 任何跳转都清掉循环，否则会被拽回去
+    S.only = null;              // 单句边界同理，跳走就不该再管上一句什么时候结束
+    S.hi = i;
+    S.ws = null;
+
+    const seg = S.ch.segments[i];
+    const target = Math.max(0, seg.start - S.lead);   // 文字先行：提前 lead 秒进场
+    audio.currentTime = clamp(target, 0, Math.max(0, (audio.duration || S.ch.meta.duration || 0) - 0.1));
+    renderWindow(true);
+
+    // 刚跳过去时 audio.currentTime 还没真正落定，如果不设个“稍等”标记，
+    // 时间轴下一帧就会按旧位置把 S.hi 拽回去 —— 连按箭头会白按。
+    S.pending = { t: target, segStart: seg.start };
+
+    const wantPlay = (opts.play === true) || (opts.play !== false && S.playing);
+    if (wantPlay && !S.playing) play();
+    updateAll();
+  }
+
+  function nextSentence() {
+    if (TMR.on) stopTMR('手动跳句，定时播放已取消');
+    goTo(S.hi + 1);
+  }
+
+  function prevSentence() {
+    if (TMR.on) stopTMR('手动跳句，定时播放已取消');
+    const seg = S.ch.segments[S.hi];
+    const played = (audio.currentTime - seg.start);
+    if (S.playing && played > 0.8) goTo(S.hi);     // 先回本句开头
+    else goTo(S.hi - 1);
+  }
+
+  function repeatCurrent() { goTo(S.hi, { play: true }); }
+
+  /* ==================== 定时播放 / 黑屏 ====================
+     从当前这句的开头起，按【媒体时间】听 N 分钟（1–60），重复 R 轮；
+     一轮到点就跳回起点重读，最后一轮渐弱收尾。 */
+
+  function clampDur(v) {
+    const n = Math.round(Number(v));
+    if (!isFinite(n)) return 30;
+    return Math.max(1, Math.min(60, n));
+  }
+
+  function fmtLeft(sec) {
+    const t = Math.max(0, Math.round(sec));
+    const m = Math.floor(t / 60), r = t % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function lockScreen() {
+    if (!('wakeLock' in navigator) || wakeLock) return;
+    navigator.wakeLock.request('screen').then(function (l) {
+      wakeLock = l;
+      l.addEventListener('release', function () { wakeLock = null; });
+    }).catch(function () { /* 拒绝就退化成普通播放 */ });
+  }
+  function releaseLock() {
+    if (!wakeLock) return;
+    try { wakeLock.release(); } catch (e) {}
+    wakeLock = null;
+  }
+
+  function tmrUI(left) {
+    if (left == null) left = TMR.dur - TMR.played;
+    el.timerInfo.classList.remove('hidden');
+    el.timerInfo.textContent = '剩余 ' + fmtLeft(left) + ' · 第 ' + TMR.round + '/' + TMR.rounds + ' 轮';
+  }
+
+  function startTMR() {
+    if (!S.ch) { toast('这一章还没加载完，等一下'); return; }
+    if (PL.running) endPL('', { pause: false });
+    S.loop = null; S.only = null;
+
+    const min = clampDur(el.durIn.value);
+    el.durIn.value = min;
+    const rounds = parseInt(el.repSel.value, 10) || 1;
+
+    TMR.on = true;
+    TMR.startCh = S.ch.meta.chapter;
+    TMR.startSi = S.hi;
+    TMR.dur = min * 60;
+    TMR.rounds = rounds;
+    TMR.round = 1;
+    TMR.played = 0;
+    TMR.lastCT = null;
+
+    saveSet({ tmrMin: min, tmrRounds: rounds });
+    audio.volume = 1;
+
+    goTo(S.hi, { play: true });          // 回到这句开头
+    TMR.lastCT = audio.currentTime || 0;  // 从这一刻开始累计，别漏掉开头
+    lockScreen();
+    el.timerBtn.textContent = '■ 停止';
+    el.timerBtn.classList.add('on');
+    tmrUI(TMR.dur);
+    toast('开始听 ' + min + ' 分钟 ×' + rounds + ' 轮');
+  }
+
+  function stopTMR(msg, opts) {
+    opts = opts || {};
+    const was = TMR.on;
+    TMR.on = false;
+    TMR.lastCT = null;
+    TMR.self = false;
+    releaseLock();
+    audio.volume = 1;
+    el.timerBtn.textContent = '▶ 开始';
+    el.timerBtn.classList.remove('on');
+    el.timerInfo.classList.add('hidden');
+    if (was && msg && !opts.quiet) toast(msg);
+  }
+
+  /* 一轮到点：跳回起点，读下一轮（跨章就重新载入那一章） */
+  function tmrNextRound() {
+    TMR.round++;
+    TMR.played = 0;
+    TMR.lastCT = null;
+    audio.volume = 1;
+    if (S.ch && S.ch.meta.chapter === TMR.startCh) {
+      goTo(TMR.startSi, { play: true });
+    } else {
+      S.playing = false;
+      TMR.self = true;
+      loadChapter(TMR.startCh, { si: TMR.startSi, play: true });
+      TMR.self = false;
+    }
+    tmrUI(TMR.dur);
+    toast('第 ' + TMR.round + ' 轮');
+  }
+
+  function tmrFinish(msg) {
+    const was = TMR.on;
+    stopTMR(null, { quiet: true });
+    pause();
+    audio.volume = 1;
+    if (was) toast(msg || '定时播放结束');
+  }
+
+  function tmrTick() {
+    if (!TMR.on) return;
+    const ct = audio.currentTime || 0;
+    if (TMR.lastCT == null) TMR.lastCT = ct;
+    else if (S.playing) {
+      const d = ct - TMR.lastCT;
+      if (d > 0 && d < 2.5) TMR.played += d;      // 只累计真的在播的那段
+    }
+    TMR.lastCT = ct;
+
+    const left = TMR.dur - TMR.played;
+    if (TMR.round >= TMR.rounds && left <= 8) {
+      audio.volume = Math.max(0, Math.min(1, left / 8));   // 最后 8 秒渐弱
+    }
+    tmrUI(left);
+
+    if (left <= 0.05) {
+      if (TMR.round < TMR.rounds) tmrNextRound();
+      else tmrFinish('定时播放结束');
+    }
+  }
+
+  function setBlack(on) {
+    el.blackout.classList.toggle('hidden', !on);
+    el.blackBtn.classList.toggle('on', on);
+    el.blackBtn.textContent = on ? '◑ 亮屏' : '◐ 黑屏';
+  }
+  function toggleBlack() { setBlack(el.blackout.classList.contains('hidden')); }
+
+  function loopSentence(times) {
+    const seg = S.ch.segments[S.hi];
+    S.loop = { a: Math.max(0, seg.start - 0.05), b: seg.end, left: times };
+    audio.currentTime = S.loop.a;
+    if (!S.playing) play();
+    toast('本句循环 ' + times + ' 遍');
+  }
+
+  /* 只播这一句：从这句开头播，到句尾自动暂停，不往下走。
+     times > 1 时就是「这一句循环 N 遍，播完同样停在句尾」。 */
+  function playSentence(si, times) {
+    if (!S.ch) return;
+    si = clamp(si, 0, S.ch.segments.length - 1);
+    const seg = S.ch.segments[si];
+    goTo(si, { play: true });
+    S.only = si;
+    if (times && times > 1) {
+      S.loop = { a: Math.max(0, seg.start - 0.05), b: seg.end, left: times };
+      audio.currentTime = S.loop.a;
+    }
+    if (S.loop) toast('本句循环 ' + times + ' 遍');
+  }
+
+  /* ==================== 点词 / 选词组 ==================== */
+  let press = null;
+
+  el.stage.addEventListener('pointerdown', function (e) {
+    const sp = e.target.closest('.tok');
+    if (!sp || sp.classList.contains('nohit')) return;
+    S.touched = true;                 // 只要碰过正文，就别再“恢复上次进度”抢方向盘
+    hideTip();
+    press = { sp: sp, x: e.clientX, y: e.clientY };
+  });
+
+  window.addEventListener('pointerup', function (e) {
+    if (!press) return;
+    const sp = e.target.closest ? e.target.closest('.tok') : null;
+    // 拖着滚/选文字（位移超过 12px）不算点词
+    const moved = Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > 12;
+    if (!moved && sp && sp === press.sp) handleTap(sp);
+    press = null;
+  });
+
+  window.addEventListener('pointercancel', function () { press = null; });
+
+  /* 进入「标记短语」模式：点第一个词，再点最后一个词 */
+  function beginMark() {
+    if (S.sel) { S.sel = null; paintSelection(); hint(''); toast('已取消'); return; }
+    if (!S.ch) { toast('这一章还没加载完，等一下再试'); return; }
+    S.sel = { si: null, a: null };
+    hint('标记短语：点第一个词，再点最后一个词（P / Esc 取消）');
+  }
+
+  function paintSelection() {
+    el.stage.querySelectorAll('.tok.in-range').forEach(function (t) { t.classList.remove('in-range'); });
+    if (!S.sel || S.sel.a === null) return;
+    const line = el.stage.querySelector('.line[data-i="' + S.sel.si + '"]');
+    if (!line) return;
+    const spans = line.querySelectorAll('.tok');
+    const b = (S.sel.b === null ? S.sel.a : S.sel.b);
+    for (let k = Math.min(S.sel.a, b); k <= Math.max(S.sel.a, b); k++) {
+      if (spans[k]) spans[k].classList.add('in-range');
+    }
+  }
+
+  function handleTap(sp) {
+    const line = sp.closest('.line');
+    const si = Number(line.dataset.i);
+    const ti = Number(sp.dataset.i);
+
+    // 正在选词组
+    if (S.sel) {
+      if (S.sel.a === null) {
+        S.sel.si = si; S.sel.a = ti;
+        paintSelection(); hint('再点这个词组的最后一个词（P / Esc 取消）');
+        return;
+      }
+      if (S.sel.si !== si) { toast('词组要在同一句里选'); return; }
+      S.sel.b = ti;
+      finalizeSelection();
+      return;
+    }
+
+    // 普通点词
+    openForToken(si, ti);
+  }
+
+  function finalizeSelection() {
+    const sel = S.sel;
+    const seg = S.ch.segments[sel.si];
+    const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b);
+    S.sel = null;
+    hint('');
+
+    const parts = seg.tokens.slice(a, b + 1);
+    const keys = parts.map(function (t) { return t.key; }).filter(Boolean);
+    if (!keys.length) return;
+
+    if (keys.length === 1) {
+      openSheet('w:' + keys[0], parts[0].raw, sel.si);
+      return;
+    }
+    openSheet('p:' + keys.join(' '), parts.map(function (t) { return t.raw; }).join(' '), sel.si);
+  }
+
+  /* 一个词到底属于哪条注释：落在短语里就是短语，否则是单字 */
+  function keyForToken(si, ti) {
+    const seg = S.ch && S.ch.segments[si];
+    if (!seg) return null;
+    const tk = seg.tokens[ti];
+    if (!tk || !tk.key) return null;
+
+    const marks = (S.chapIndex && S.chapIndex.marks[si]) || [];
+    let hit = null;
+    marks.forEach(function (m) { if (ti >= m.s && ti <= m.e) hit = m; });
+
+    if (hit) {
+      return {
+        key: hit.key,
+        display: seg.tokens.slice(hit.s, hit.e + 1).map(function (t) { return t.raw; }).join(' ')
+      };
+    }
+    return { key: 'w:' + tk.key, display: tk.raw };
+  }
+
+  function openForToken(si, ti) {
+    const info = keyForToken(si, ti);
+    if (!info) { toast('这个词标不了'); return; }
+    const key = info.key, display = info.display;
+
+    // 复习播放 / 定时播放进行中：点词只开卡看注释，不打断播放（要停就按暂停/停止）
+    if (PL.running || TMR.on) {
+      hideTip();
+      openSheet(key, display, si);
+      return;
+    }
+
+    // 只播这一句：回到本句开头播一遍，播完停在句尾，不会顺着播下一句
+    playSentence(si, 1);
+
+    openSheet(key, display, si);
+  }
+
+  /* ==================== 词卡 ==================== */
+  function openSheet(key, display, si) {
+    S.sheet = { key: key, display: display, si: si };
+    const entry = HPStore.getEntry(key);
+
+    el.sheetWord.textContent = display;
+    el.sheetNote.value = entry ? (entry.note || '') : '';
+
+    const occ = (S.chapIndex.index.get(key) || []).length;
+    el.sheetMeta.textContent = (entry ? '已记录 · ' : '未记录 · ') + '本章出现 ' + occ + ' 处';
+
+    el.kinds.querySelectorAll('.k').forEach(function (k) {
+      k.classList.toggle('kind-on', !!entry && k.dataset.kind === entry.kind);
+    });
+    const tags = (entry && entry.tags) || [];
+    el.kindsMore.querySelectorAll('.k').forEach(function (k) {
+      k.classList.toggle('kind-on', tags.indexOf(k.dataset.tag) >= 0);
+    });
+    el.actDel.classList.toggle('hidden', !entry);
+    el.actOcc.classList.toggle('hidden', occ < 2);
+    el.actOcc.textContent = '本章还有 ' + (occ - 1) + ' 处';
+
+    // 把被点的词高亮出来
+    el.stage.querySelectorAll('.tok.tapped').forEach(function (t) { t.classList.remove('tapped'); });
+    const line = el.stage.querySelector('.line[data-i="' + si + '"]');
+    if (line) {
+      const spans = line.querySelectorAll('.tok');
+      if (key.slice(0, 2) === 'p:') {
+        const marks = S.chapIndex.marks[si] || [];
+        marks.forEach(function (m) {
+          if (m.key === key) for (let k = m.s; k <= m.e; k++) spans[k] && spans[k].classList.add('tapped');
+        });
+      } else {
+        const ti = findTokenIndex(si, key, display);
+        if (ti >= 0 && spans[ti]) spans[ti].classList.add('tapped');
+      }
+    }
+
+    // 已经写过东西 → 直接给渲染好的样子；空的 → 直接进编辑
+    if (entry && (entry.note || '').trim()) renderInto(entry.note);
+    else setSheetMode('edit');
+
+    el.sheet.classList.remove('hidden');
+    if (!entry || !(entry.note || '').trim()) {
+      setTimeout(function () { try { el.sheetNote.focus(); } catch (e) {} }, 220);
+    }
+  }
+
+  function findTokenIndex(si, key, display) {
+    const seg = S.ch.segments[si];
+    const want = key.replace(/^w:/, '');
+    for (let i = 0; i < seg.tokens.length; i++) {
+      if (seg.tokens[i].key === want || seg.tokens[i].raw === display) return i;
+    }
+    return -1;
+  }
+
+  /* ==================== 编辑态 / 阅读态 ==================== */
+  function setSheetMode(mode) {
+    const view = (mode === 'view');
+    el.sheetEdit.classList.toggle('hidden', view);
+    el.sheetView.classList.toggle('hidden', !view);
+    el.actRender.classList.toggle('hidden', view);
+    el.actEdit.classList.toggle('hidden', !view);
+  }
+
+  function renderInto(text) {
+    el.sheetViewBody.innerHTML = HPMd.toHtml(text || '');
+    el.sheetViewBody.scrollTop = 0;
+    setSheetMode('view');
+  }
+
+  /* ⌘/Ctrl+Enter 或点「渲染 Markdown」：把贴进去的东西排好版 */
+  function renderSheet() {
+    if (!S.sheet) return;
+    const txt = el.sheetNote.value;
+    if (!txt.trim()) { toast('先贴点内容再渲染'); setSheetMode('edit'); return; }
+    commitNote();                 // 存的是 Markdown 原文，渲染只是换个看法
+    renderInto(txt);
+  }
+
+  /* ==================== 悬停小窗 ==================== */
+  let tipShowTimer = null, tipHideTimer = null, tipOwner = null;
+
+  function tipTargetOf(node) {
+    if (!node || !node.closest) return null;
+    const sp = node.closest('.tok');
+    if (!sp) return null;
+    const line = sp.closest('.line');
+    if (!line) return null;
+    return { sp: sp, si: Number(line.dataset.i), ti: Number(sp.dataset.i) };
+  }
+
+  function showTip(sp, si, ti) {
+    if (!el.sheet.classList.contains('hidden')) return;        // 正在开卡，别叠一个窗
+    const info = keyForToken(si, ti);
+    if (!info) return;
+    const entry = HPStore.getEntry(info.key);
+    if (!entry || !(entry.note || '').trim()) return;          // 没写过东西就别打扰
+
+    el.tipWord.textContent = info.display;
+    const tipTags = (entry.tags || []).join(' · ');
+    el.tipKind.textContent = (entry.kind || '生词') + (tipTags ? ' · ' + tipTags : '') + ' · 本章 ' +
+      ((S.chapIndex.index.get(info.key) || []).length) + ' 处';
+    el.tipBody.innerHTML = HPMd.toHtml(entry.note);
+    el.tipBody.scrollTop = 0;
+    el.tip.classList.remove('hidden');
+    tipOwner = sp;
+    placeTip(sp);
+  }
+
+  function placeTip(sp) {
+    const r = sp.getBoundingClientRect();
+    const tw = el.tip.offsetWidth, th = el.tip.offsetHeight;
+    let x = r.left + r.width / 2 - tw / 2;
+    x = Math.max(8, Math.min(x, window.innerWidth - tw - 8));
+    let y = r.bottom + 10;
+    if (y + th > window.innerHeight - 8) y = Math.max(8, r.top - th - 10);   // 下面放不下就翻到上面
+    el.tip.style.left = Math.round(x) + 'px';
+    el.tip.style.top = Math.round(y) + 'px';
+  }
+
+  function hideTip() {
+    el.tip.classList.add('hidden');
+    tipOwner = null;
+    clearTimeout(tipShowTimer);
+    clearTimeout(tipHideTimer);
+  }
+
+  /* 移出延迟：鼠标离开词以后给 0.5 秒，够你挪进小窗接着滚内容 */
+  function hideTipLater() {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = setTimeout(hideTip, 520);
+  }
+
+  function closeSheet() {
+    commitNote();                 // 先存一次，再收摊（防「打完字直接点 ✕」丢内容）
+    S.only = null;                // 卡片收了 = 不再限定只播一句，后面按正常节奏往下听
+    el.sheet.classList.add('hidden');
+    S.sheet = null;
+    el.stage.querySelectorAll('.tok.tapped').forEach(function (t) { t.classList.remove('tapped'); });
+    commitNote();
+  }
+
+  let noteTimer = null;
+  function commitNote() {
+    if (!S.sheet) return;
+    const key = S.sheet.key;
+    const val = el.sheetNote.value;
+    const existed = HPStore.getEntry(key);
+
+    if (!val.trim() && !existed) return;   // 没写没改过 → 不留痕
+
+    const kind = (existed && existed.kind) ? existed.kind
+      : (val.trim() ? '生词' : '待补');
+
+    // 记下「你是在哪一句写这条注释的」——默认播放只放这几句
+    const at = (existed && existed.at)
+      || (S.ch && S.sheet.si != null ? { ch: S.ch.meta.chapter, si: S.sheet.si } : null);
+
+    if (!val.trim()) {
+      HPStore.upsert(key, { note: '', kind: '待补', display: S.sheet.display, at: at });
+    } else {
+      HPStore.upsert(key, { note: val.trim(), display: S.sheet.display, kind: kind, at: at });
+    }
+    refreshAfterNoteChange();
+  }
+
+  function refreshAfterNoteChange() {
+    rebuildIndex();
+    if (BOOK) rebuildBookIndex();     // 复习台里的「词 → 全书位置」也跟着更新
+    renderWindow(true);
+    updateStats();
+  }
+
+  function updateStats() {
+    el.stats.textContent = '本章已标 ' + countInChapter() + ' · 全书 ' + HPStore.count();
+  }
+
+  function countInChapter() {
+    let c = 0;
+    if (S.chapIndex) S.chapIndex.index.forEach(function () { c++; });
+    return c;
+  }
+
+  /* ==================== 设置面板 ==================== */
+  function openPanel() { el.panel.classList.remove('hidden'); }
+  function closePanel() { el.panel.classList.add('hidden'); }
+
+  function saveSet(patch) {
+    const st = HPStore.settings();
+    Object.assign(st, patch);
+    HPStore.saveSettings(st);
+  }
+
+  /* ==================== 复习台（原「生词本」）====================
+     词 + 句子 + 标签筛选 + 搜索 + 按筛选结果连续播放
+     ------------------------------------------------------------------ */
+
+  /* ---------------- 全书索引：把一个词在全书哪章哪句出现过都找出来 ---------------- */
+  function ensureBook(cb) {
+    if (BOOK) { rebuildBookIndex(); cb(BOOK); return; }
+    const metas = (S.index && S.index.chapters) || [];
+    if (!metas.length) { cb(null); return; }
+    toast('正在读全书、建索引…（第一次要几秒）');
+    Promise.all(metas.map(function (m) {
+      return fetch(m.data + '?v=' + Date.now(), { cache: 'no-cache' })
+        .then(function (r) { return r.json(); });
+    })).then(function (docs) {
+      BOOK = { chSegs: {}, chMarks: {}, index: new Map() };
+      docs.forEach(function (doc) {
+        const ch = doc.meta.chapter;
+        doc.segments.forEach(function (seg) { seg.text = corrApply(seg.text, ch); });
+        BOOK.chSegs[ch] = doc.segments;
+        doc.segments.forEach(function (seg) { seg.tokens = HPText.tokenize(seg.text); });
+      });
+      rebuildBookIndex();
+      cb(BOOK);
+    }).catch(function (e) {
+      console.error(e);
+      toast('全书索引建不起来，检查数据目录');
+      cb(null);
+    });
+  }
+
+  /* 只重算「词 → 位置」，不重新下载文本（新增注释后也走这里） */
+  function rebuildBookIndex() {
+    if (!BOOK) return;
+    const entryMap = HPStore.entryMap();
+    const maxLen = HPStore.maxPhraseLen();
+    BOOK.index = new Map();
+    Object.keys(BOOK.chSegs).forEach(function (chKey) {
+      const ch = Number(chKey);
+      const segs = BOOK.chSegs[chKey];
+      BOOK.chMarks[chKey] = segs.map(function (seg, si) {
+        const marks = HPText.markSentence(seg.tokens, entryMap, maxLen);
+        marks.forEach(function (m) {
+          if (!BOOK.index.has(m.key)) BOOK.index.set(m.key, []);
+          BOOK.index.get(m.key).push({ ch: ch, si: si });
+        });
+        return marks;
+      });
+    });
+  }
+
+  function occOf(key) {
+    if (!BOOK) return [];
+    return (BOOK.index.get(key) || []).slice().sort(function (a, b) { return (a.ch - b.ch) || (a.si - b.si); });
+  }
+
+  /* ---------------- 标签筛选 ---------------- */
+  function tagsOf(en) { return (en.tags || []); }
+  function entryHitsFilter(en) {
+    if (!S.filters.length || S.filters.indexOf('全部') >= 0) return true;
+    if (S.filters.indexOf(en.kind || '生词') >= 0) return true;
+    return tagsOf(en).some(function (t) { return S.filters.indexOf(t) >= 0; });
+  }
+  function filterEntries() {
+    return HPStore.list().filter(entryHitsFilter);
+  }
+
+  /* ---------------- 搜索（子串 + 多词全含，就是所谓的「模糊」） ---------------- */
+  function normQuery(q) {
+    return (q || '').toLowerCase().replace(/[’‘]/g, "'").replace(/[“”]/g, '"').trim();
+  }
+  function fuzzyHit(text, q) {
+    if (!q) return false;
+    const t = String(text || '').toLowerCase();
+    if (t.indexOf(q) >= 0) return true;
+    const parts = q.split(/\s+/).filter(Boolean);
+    return parts.length > 1 && parts.every(function (p) { return t.indexOf(p) >= 0; });
+  }
+
+  /* 把 text 里命中 q 的片段包成 <mark class="hl">；多词时每个词都高亮。
+     直接往 el 里塞节点，不碰外层的 badge 等兄弟元素。 */
+  function fillHighlight(el, text, q) {
+    el.textContent = '';
+    const parts = normQuery(q).split(/\s+/).filter(Boolean);
+    if (!text || !parts.length) { el.textContent = text || ''; return; }
+    const lower = String(text).toLowerCase();
+    const spans = [];
+    parts.forEach(function (p) {
+      let i = lower.indexOf(p);
+      while (i >= 0) {
+        spans.push([i, i + p.length]);
+        i = lower.indexOf(p, i + p.length);
+      }
+    });
+    if (!spans.length) { el.textContent = text; return; }
+    spans.sort(function (a, b) { return a[0] - b[0]; });
+    const merged = [];
+    spans.forEach(function (sp) {
+      const last = merged[merged.length - 1];
+      if (last && sp[0] <= last[1]) last[1] = Math.max(last[1], sp[1]);
+      else merged.push(sp.slice());
+    });
+    let cursor = 0;
+    merged.forEach(function (sp) {
+      if (sp[0] > cursor) el.appendChild(document.createTextNode(text.slice(cursor, sp[0])));
+      const m = document.createElement('mark');
+      m.className = 'hl';
+      m.textContent = text.slice(sp[0], sp[1]);
+      el.appendChild(m);
+      cursor = sp[1];
+    });
+    if (cursor < text.length) el.appendChild(document.createTextNode(text.slice(cursor)));
+  }
+
+  /* ---------------- Fuzzy 模糊（口径照 mcoldbeck 站那套） ----------------
+     查询的每个词，要么在整段文字里连续出现（子串），
+     要么在【某一个词】里按顺序出现、允许漏字母（字符子序列）。
+     例：dursly → dursley，gudfornuthin → good-for-nothing。 */
+
+  function seqIn(word, w) {
+    let i = 0;
+    for (let k = 0; k < word.length && i < w.length; k++) {
+      if (word[k] === w[i]) i++;
+    }
+    return i === w.length;
+  }
+
+  function fuzzyWordHit(textLower, tokens, w) {
+    if (textLower.indexOf(w) >= 0) return true;
+    for (let i = 0; i < (tokens || []).length; i++) {
+      const tk = (tokens[i].raw || '').toLowerCase();
+      if (tk && seqIn(tk, w)) return true;
+    }
+    return false;
+  }
+
+  function fuzzyAllHit(text, tokens, q) {
+    const words = normQuery(q).split(/\s+/).filter(Boolean);
+    if (!words.length) return true;
+    const tl = String(text || '').toLowerCase();
+    return words.every(function (w) { return fuzzyWordHit(tl, tokens || [], w); });
+  }
+
+  /* 打分：短语连续命中 1000；否则逐词，精确 +10、漏字母 +6 */
+  function fuzzyScore(text, tokens, q) {
+    const words = normQuery(q).split(/\s+/).filter(Boolean);
+    const tl = String(text || '').toLowerCase();
+    if (words.length > 1 && tl.indexOf(normQuery(q)) >= 0) return 1000;
+    let sum = 0;
+    words.forEach(function (w) {
+      if (tl.indexOf(w) >= 0) { sum += 10; return; }
+      for (let i = 0; i < (tokens || []).length; i++) {
+        const tk = (tokens[i].raw || '').toLowerCase();
+        if (tk && seqIn(tk, w)) {
+          // 词长越接近查询词，越像是「拼错/漏字母」，而不是乱码巧合
+          sum += (tk.length <= w.length + 2) ? 6 : 4;
+          return;
+        }
+      }
+    });
+    return sum;
+  }
+
+  /* 模糊高亮：精确子串 = 金色实底；靠漏字母命中的那几个字母 = 金色虚线框 */
+  function fillHighlightFuzzy(el, text, q) {
+    el.textContent = '';
+    const src = String(text == null ? '' : text);
+    const words = normQuery(q).split(/\s+/).filter(Boolean);
+    if (!src || !words.length) { el.textContent = src; return; }
+
+    const lower = src.toLowerCase();
+    const exact = new Array(src.length).fill(false);
+    const fuzzy = new Array(src.length).fill(false);
+
+    words.forEach(function (w) {
+      let at = lower.indexOf(w);
+      if (at >= 0) {
+        while (at >= 0) {
+          for (let i = at; i < at + w.length; i++) exact[i] = true;
+          at = lower.indexOf(w, at + w.length);
+        }
+        return;
+      }
+      const re = /[A-Za-z0-9'’-]+/g;
+      let m;
+      while ((m = re.exec(src))) {
+        const word = m[0].toLowerCase(), base = m.index;
+        let i = 0;
+        const hit = [];
+        for (let k = 0; k < word.length && i < w.length; k++) {
+          if (word[k] === w[i]) { hit.push(base + k); i++; }
+        }
+        if (i === w.length) {
+          hit.forEach(function (ix) { if (!exact[ix]) fuzzy[ix] = true; });
+          break;
+        }
+      }
+    });
+
+    let buf = '', cls = null;
+    const flush = function () {
+      if (!buf) return;
+      if (!cls) el.appendChild(document.createTextNode(buf));
+      else {
+        const m = document.createElement('mark');
+        m.className = cls;
+        m.textContent = buf;
+        el.appendChild(m);
+      }
+      buf = '';
+    };
+    for (let i = 0; i < src.length; i++) {
+      const c = exact[i] ? 'hl' : (fuzzy[i] ? 'hl-f' : null);
+      if (c !== cls) { flush(); cls = c; }
+      buf += src[i];
+    }
+    flush();
+  }
+
+  function paintHit(el, text, q) {
+    if (S.searchMode === 'fuzzy') fillHighlightFuzzy(el, text, q);
+    else fillHighlight(el, text, q);
+  }
+
+  /* 这一条要不要出现在结果里（按当前模式） */
+  function bookRowHit(text, q) {
+    if (S.searchMode === 'fuzzy') return fuzzyAllHit(text, HPText.tokenize(text || ''), q);
+    return fuzzyHit(text, q);
+  }
+
+  /* 取一个词条首见那一句的完整原文（给复习台条目显示用） */
+  function sourceSentence(en) {
+    const occ = occOf(en._key);
+    if (!occ.length || !BOOK) return '';
+    const seg = (BOOK.chSegs[String(occ[0].ch)] || [])[occ[0].si];
+    return seg ? seg.text : '';
+  }
+
+  /* ---------------- 打开 / 渲染 ---------------- */
+  function openBook() {
+    el.book.classList.remove('hidden');
+    renderBook();                       // 先用现有数据画一版，别让面板空着
+    ensureBook(function () { renderBook(); });
+  }
+  function closeBook() { el.book.classList.add('hidden'); }
+
+  /* ---------------- 快捷键悬停面板 ---------------- */
+  const KP = { openAt: 0, hideTimer: null, minOpen: 1000 };
+  function openKeys() {
+    clearTimeout(KP.hideTimer);
+    if (el.keysPanel.classList.contains('hidden')) {
+      KP.openAt = Date.now();
+      el.keysPanel.classList.remove('hidden');
+    }
+  }
+  function closeKeys() {
+    clearTimeout(KP.hideTimer);
+    el.keysPanel.classList.add('hidden');
+  }
+  /* 离开按钮/面板后稍等再关；面板至少停留 1 秒，鼠标在面板上时不关 */
+  function scheduleCloseKeys() {
+    clearTimeout(KP.hideTimer);
+    const minLeft = KP.openAt + KP.minOpen - Date.now();
+    KP.hideTimer = setTimeout(closeKeys, Math.max(180, minLeft));
+  }
+
+  function renderBook() {
+    const all = HPStore.list();
+    renderFilterChips(all);
+
+    const entries = all.filter(entryHitsFilter);
+    const q = normQuery(S.q);
+    const seen = new Set();
+    entries.forEach(function (en) { occOf(en._key).forEach(function (o) { seen.add(o.ch + ':' + o.si); }); });
+    const occCount = seen.size;
+
+    const setPlayable = function (n, note) {
+      el.pbInfo.textContent = note || (n ? ('可播 ' + n + ' 句') : '筛出来的词还没出现在书里');
+      [el.pbOnce, el.pbLoop, el.pbEach].forEach(function (b) { b.disabled = !n || !BOOK; });
+    };
+    if (!BOOK) setPlayable(0, '正在建全书索引…');
+
+    el.bookList.innerHTML = '';
+    if (!all.length) {
+      el.bookList.innerHTML = '<p class="dim">还没有收录。去正文里点一个词，写点内容吧。</p>';
+      return;
+    }
+    if (!BOOK) {
+      el.bookList.innerHTML = '<p class="dim">正在读全书、建索引…第一次要几秒，之后是秒开。</p>';
+      return;
+    }
+
+    const fuzzyMode = S.searchMode === 'fuzzy' && !!q;
+    const rows = [];
+    entries.forEach(function (en) {
+      const disp = en.display || en.key;
+      const hitWord = !q || bookRowHit(disp, q);
+      const hitNote = q && bookRowHit(en.note || '', q);
+      if (!q || hitWord || hitNote) {
+        rows.push({
+          kind: 'entry', en: en, viaNote: !hitWord && hitNote, score: 0,
+          // 词条名命中比注释命中更值钱：×3
+          scoreF: 3 * fuzzyScore(disp, HPText.tokenize(disp), q) + fuzzyScore(en.note || '', HPText.tokenize(en.note || ''), q)
+        });
+      }
+    });
+
+    let sentRows = 0;
+    const seenSent = new Set();
+    if (q) {
+      Object.keys(BOOK.chSegs).forEach(function (chKey) {
+        const ch = Number(chKey);
+        const marksArr = BOOK.chMarks[chKey] || [];
+        marksArr.forEach(function (marks, si) {
+          if (sentRows >= (fuzzyMode ? 200 : 60)) return;
+          if (!marks.length) return;                       // 只搜「收录过词的句子」
+          const segTxt = BOOK.chSegs[chKey][si].text;
+          if (!bookRowHit(segTxt, q)) return;
+          if (S.filters.length) {
+            const ok = marks.some(function (m) {
+              const e = HPStore.getEntry(m.key);
+              return e && entryHitsFilter(e);
+            });
+            if (!ok) return;
+          }
+          seenSent.add(ch + ':' + si);
+          rows.push({ kind: 'sent', ch: ch, si: si, text: segTxt,
+            score: 0, scoreF: fuzzyScore(segTxt, BOOK.chSegs[chKey][si].tokens, q) });
+          sentRows++;
+        });
+      });
+    }
+
+    /* 第三层：全书正文 —— 只要这句话里出现了查询词就列出来，
+       不管你有没有在这句里做过注释（这就是「书里有、但搜不到」的缺口） */
+    let bookRows = 0, bookTotal = 0;
+    if (q) {
+      Object.keys(BOOK.chSegs).forEach(function (chKey) {
+        const ch = Number(chKey);
+        BOOK.chSegs[chKey].forEach(function (seg, si) {
+          if (seenSent.has(ch + ':' + si)) return;      // 上面已经列过
+          if (!bookRowHit(seg.text, q)) return;
+          bookTotal++;
+          if (bookRows >= (fuzzyMode ? 400 : 60)) return;  // 关键词模式只画前 60 条
+          rows.push({ kind: 'all', ch: ch, si: si, text: seg.text,
+            score: 0, scoreF: fuzzyScore(seg.text, seg.tokens, q) });
+          bookRows++;
+        });
+      });
+    }
+
+    /* 模糊模式：按相似度排序，不再按「层」分段（分层的意义在精确搜索里） */
+    let shown = rows;
+    if (fuzzyMode) {
+      rows.sort(function (a, b) {
+        return (b.scoreF - a.scoreF)
+          || ((a.ch || 0) - (b.ch || 0))
+          || ((a.si || 0) - (b.si || 0));
+      });
+      shown = rows.slice(0, 80);
+    }
+
+    el.bookCount.textContent = q
+      ? (fuzzyMode
+          ? ('模糊匹配 ' + rows.length + ' 条'
+             + (rows.length > shown.length ? ' · 只列最像的 ' + shown.length + ' 条' : ''))
+          : (entries.length + ' 条筛选中' + (bookTotal ? ' · 全书 ' + bookTotal + ' 句' : '')))
+      : (all.length + ' 条 · ' + (S.filters.length ? occCount : notedSentenceList().length) + ' 句');
+
+    /* 播放队列 = 屏幕上这几条（按显示顺序），不再按「词的全书出现次数」播 */
+    S.bookRows = q ? shown : null;
+    if (q) {
+      const n = plBuild().length;
+      setPlayable(n, null);
+      if (shown.length > n) {
+        el.pbInfo.textContent = '可播 ' + n + ' 句（' + shown.length + ' 条里有 ' +
+          (shown.length - n) + ' 条指向同一句）';
+      }
+    } else if (S.filters.length) {
+      setPlayable(occCount, null);
+    } else {
+      const n = notedSentenceList().length;
+      setPlayable(n, n ? ('可播 ' + n + ' 句（你写过注释的句子）') : '还没有做过注释的句子');
+    }
+
+    if (!shown.length) {
+      el.bookList.innerHTML = '<p class="dim">' + (q
+        ? (fuzzyMode
+            ? '模糊搜索也没匹配上。连漏字母都对不上，换个写法试试。'
+            : '你收录的内容里没有它，全书正文里也没有。检查一下拼写，或切到 Fuzzy 模糊再试。')
+        : '这个标签下还没有内容。') + '</p>';
+      return;
+    }
+
+    let sepDone = fuzzyMode;      // 模糊模式是按相似度混排的，不分层
+    shown.forEach(function (r) {
+      if (r.kind === 'all' && !sepDone) {
+        sepDone = true;
+        const sep = document.createElement('div');
+        sep.className = 'book-sep';
+        sep.textContent = '以下只在全书正文里出现，不是你收录过的句子';
+        el.bookList.appendChild(sep);
+      }
+
+      const b = document.createElement('button');
+      b.className = 'item';
+      b.innerHTML = '<div class="w"></div><div class="n"></div><div class="n sent hidden"></div>';
+      const wEl = b.querySelector('.w'), nEl = b.querySelector('.n'), sentEl = b.querySelector('.sent');
+
+      if (r.kind === 'entry') {
+        const en = r.en;
+        const wText = document.createElement('span');
+        paintHit(wText, en.display || en.key, q);
+        wEl.appendChild(wText);
+        const kindBadge = document.createElement('span');
+        kindBadge.className = 'badge on';
+        kindBadge.textContent = en.kind || '生词';
+        wEl.appendChild(document.createTextNode(' '));
+        wEl.appendChild(kindBadge);
+        tagsOf(en).forEach(function (t) {
+          const tg = document.createElement('span');
+          tg.className = 'badge tag';
+          tg.textContent = t;
+          wEl.appendChild(tg);
+          wEl.appendChild(document.createTextNode(' '));
+        });
+        if (r.viaNote) {
+          const nb = document.createElement('span');
+          nb.className = 'badge';
+          nb.textContent = '注释里命中';
+          wEl.appendChild(nb);
+        }
+        const occ = occOf(en._key);
+        const notePreview = firstLine(en.note || '（还没写内容）');
+        nEl.textContent = occ.length
+          ? '全书 ' + occ.length + ' 处 · 首见 第 ' + occ[0].ch + ' 章'
+          : '全书没找到（可能是转录错词）';
+        if (notePreview) {
+          const noteEl = document.createElement('span');
+          noteEl.className = 'dim';
+          paintHit(noteEl, notePreview, q);
+          nEl.appendChild(document.createTextNode(' · '));
+          nEl.appendChild(noteEl);
+        }
+        const full = sourceSentence(en);
+        if (full) {
+          sentEl.classList.remove('hidden');
+          paintHit(sentEl, full, q);
+        }
+        b.addEventListener('click', function () {
+          if (!occ.length) { toast('全书里没找到这个词'); return; }
+          jumpToChSi(occ[0].ch, occ[0].si, en.display || en.key);
+        });
+      } else {
+        wEl.textContent = '句 · 第 ' + r.ch + ' 章 · 第 ' + (r.si + 1) + ' 句';
+        const mark = document.createElement('span');
+        mark.className = 'badge' + (r.kind === 'all' ? '' : ' tag');
+        mark.textContent = r.kind === 'all' ? '全书' : '已收录';
+        wEl.appendChild(document.createTextNode(' '));
+        wEl.appendChild(mark);
+        paintHit(nEl, r.text, q);
+        b.addEventListener('click', function () { jumpToChSi(r.ch, r.si); });
+      }
+      el.bookList.appendChild(b);
+    });
+
+    if (q && !fuzzyMode && bookTotal > bookRows) {
+      const more = document.createElement('div');
+      more.className = 'book-sep';
+      more.textContent = '全书还有 ' + (bookTotal - bookRows) + ' 句没列出（只画前 60 条），关键词写长一点能收窄';
+      el.bookList.appendChild(more);
+    }
+  }
+
+  function renderFilterChips(all) {
+    el.bookFilters.innerHTML = '';
+    FILTERS.forEach(function (name) {
+      const cnt = name === '全部' ? all.length
+        : all.filter(function (en) { return (en.kind || '生词') === name || tagsOf(en).indexOf(name) >= 0; }).length;
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.innerHTML = '<span></span><span class="cnt"></span>';
+      b.querySelector('span').textContent = name;
+      b.querySelector('.cnt').textContent = cnt;
+      const on = (!S.filters.length && name === '全部') || S.filters.indexOf(name) >= 0;
+      if (on) b.classList.add('on');
+      b.addEventListener('click', function () {
+        if (name === '全部') S.filters = [];
+        else {
+          const at = S.filters.indexOf(name);
+          if (at >= 0) S.filters.splice(at, 1); else S.filters.push(name);
+        }
+        renderBook();
+      });
+      el.bookFilters.appendChild(b);
+    });
+  }
+
+  /* 跳到某章某句：跟书里自然连播不同，这里只播这一句然后停 */
+  function jumpToChSi(ch, si, label) {
+    closeBook();
+    const same = S.ch && S.ch.meta.chapter === ch;
+    if (same) {
+      playSentence(si, 1);
+    } else {
+      loadChapter(ch, { si: si, play: true, single: true });
+    }
+    toast('跳到第 ' + ch + ' 章第 ' + (si + 1) + ' 句' + (label ? ' · ' + label : ''));
+  }
+
+  /* ---------------- 复习播放：按书里顺序播筛选出来的句子 ---------------- */
+  /* 全书所有「句子里至少有一个词做过注释」的句子，按章 → 句排 */
+  function markedSentenceList() {
+    const list = [];
+    if (!BOOK) return list;
+    Object.keys(BOOK.chSegs).forEach(function (chKey) {
+      const ch = Number(chKey);
+      const marksArr = BOOK.chMarks[chKey] || [];
+      marksArr.forEach(function (marks, si) {
+        if (!marks.length) return;
+        list.push({ ch: ch, si: si, display: '' });
+      });
+    });
+    list.sort(function (a, b) { return (a.ch - b.ch) || (a.si - b.si); });
+    return list;
+  }
+
+  /* 每个词条「被注释的那一句」：优先用写入时记下的位置，其次首见句 */
+  function notedSentenceList() {
+    const seen = new Set(), list = [];
+    HPStore.list().forEach(function (en) {
+      let pos = null;
+      if (en.at && en.at.ch && en.at.si != null) {
+        const marks = (BOOK && BOOK.chMarks[en.at.ch] || [])[en.at.si] || [];
+        if (marks.some(function (m) { return m.key === en._key; })) pos = en.at;
+      }
+      if (!pos) {
+        const occ = occOf(en._key)[0];
+        if (occ) pos = { ch: occ.ch, si: occ.si };
+      }
+      if (!pos) return;
+      const k = pos.ch + ':' + pos.si;
+      if (seen.has(k)) return;
+      seen.add(k);
+      list.push({ ch: pos.ch, si: pos.si, display: '' });
+    });
+    list.sort(function (a, b) { return (a.ch - b.ch) || (a.si - b.si); });
+    return list;
+  }
+
+  function plBuild() {
+    const seen = new Set(), list = [];
+
+    /* 有搜索词：只播屏幕上筛出来的那些句子，按显示顺序
+       （同一条句子被两个词指向时只留一次） */
+    if (S.q && S.bookRows) {
+      S.bookRows.forEach(function (r) {
+        let ch, si, label;
+        if (r.kind === 'entry') {
+          const occ = occOf(r.en._key);
+          if (!occ.length) return;
+          ch = occ[0].ch; si = occ[0].si;
+          label = r.en.display || r.en.key;
+        } else {
+          ch = r.ch; si = r.si; label = '';
+        }
+        const k = ch + ':' + si;
+        if (seen.has(k)) return;
+        seen.add(k);
+        list.push({ ch: ch, si: si, display: label });
+      });
+      return list;
+    }
+
+    /* 完全默认：每个词条只播「你写注释的那一句」（老数据没记过位置，就退回首见句） */
+    if (!S.filters.length) return notedSentenceList();
+
+    filterEntries().forEach(function (en) {
+      occOf(en._key).forEach(function (o) {
+        const k = o.ch + ':' + o.si;
+        if (seen.has(k)) return;
+        seen.add(k);
+        list.push({ ch: o.ch, si: o.si, display: en.display || en.key });
+      });
+    });
+    list.sort(function (a, b) { return (a.ch - b.ch) || (a.si - b.si); });
+    return list;
+  }
+
+  function startPL(mode) {
+    if (!BOOK) { toast('索引还没建好，等一秒再点'); return; }
+    if (TMR.on) stopTMR(null, { quiet: true });
+    const list = plBuild();
+    if (!list.length) { toast('这个筛选下没有可播放的句子'); return; }
+    PL.list = list;
+    PL.i = 0;
+    PL.mode = mode;
+    PL.eachN = S.each;
+    PL.eachLeft = S.each;
+    PL.running = true;
+    PL.label = S.q ? ('搜「' + normQuery(S.q) + '」' + (S.filters.length ? ' · ' + S.filters.join(' + ') : ''))
+      : (S.filters.length ? S.filters.join(' + ') : '全部注释');
+    closeBook();
+    el.plBar.classList.remove('hidden');
+    plGoto(0);
+    toast(mode === 'loop' ? '循环播放 ' + list.length + ' 句' :
+          mode === 'each' ? '每句 ' + S.each + ' 遍 · 共 ' + list.length + ' 句' :
+          '播一遍 · 共 ' + list.length + ' 句');
+  }
+
+  function plGoto(i) {
+    if (!PL.running) return;
+    if (i < 0 || i >= PL.list.length) { endPL('复习播放完成'); return; }
+    PL.i = i;
+    const it = PL.list[i];
+    PL.eachLeft = PL.eachN;
+    updatePlBar();
+    if (S.ch && S.ch.meta.chapter === it.ch) {
+      S.only = null;
+      goTo(it.si, { play: true, keepPL: true });
+      if (!S.playing) play();
+    } else {
+      loadChapter(it.ch, { si: it.si, play: true });   // 换章：会有一段载入空白，无法避免
+    }
+  }
+
+  function plNext() {
+    if (!PL.running) return;
+    if (PL.i + 1 < PL.list.length) { plGoto(PL.i + 1); return; }
+    if (PL.mode === 'loop') { plGoto(0); return; }
+    endPL('复习播放完成');
+  }
+
+  function endPL(msg, opts) {
+    opts = opts || {};
+    const was = PL.running;
+    PL.running = false;
+    el.plBar.classList.add('hidden');
+    if (!was) return;
+    if (opts.pause !== false) pause();
+    if (msg) toast(msg);
+  }
+
+  function updatePlBar() {
+    const it = PL.list[PL.i];
+    if (!it) return;
+    el.plText.textContent = '复习播放 · ' + (PL.i + 1) + '/' + PL.list.length +
+      ' · 第 ' + it.ch + ' 章' + (it.display ? ' · ' + it.display : '') +
+      (PL.mode === 'each' ? ' · 每句 ' + PL.eachN + ' 遍' : '') +
+      (PL.mode === 'loop' ? ' · 循环' : '');
+  }
+
+  function firstLine(s) {
+    const lines = String(s || '').replace(/```[\s\S]*?```/g, ' ').split('\n')
+      .map(x => x.replace(/[>*_`~|#\[\]]/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const t = lines.join(' · ');
+    return (t.slice(0, 58) || '（还没写内容）');
+  }
+
+  /* ==================== 导入导出 ==================== */
+  function doExport() {
+    const { filename, text } = HPStore.exportBlob();
+    const blob = new Blob([text], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1200);
+    toast('已导出 ' + filename);
+  }
+
+  function doImport(file) {
+    const reader = new FileReader();
+    reader.onload = function () {
+      try {
+        const res = HPStore.importText(String(reader.result));
+        refreshAfterNoteChange();
+        toast('新增 ' + res.added + ' / 更新 ' + res.updated + ' / 跳过 ' + res.skipped);
+      } catch (e) {
+        toast('导入失败：' + e.message);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  /* ==================== 事件绑定 ==================== */
+  function bind() {
+    el.playBtn.addEventListener('click', toggle);
+    el.nextBtn.addEventListener('click', nextSentence);
+    el.prevBtn.addEventListener('click', prevSentence);
+    el.repeatBtn.addEventListener('click', repeatCurrent);
+    el.loop3Btn.addEventListener('click', function () { loopSentence(3); });
+
+    // 长按左右箭头 → 连续跳（每 120ms 一句）
+    [[el.prevBtn, -1], [el.nextBtn, 1]].forEach(function (pair) {
+      const btn = pair[0], dir = pair[1];
+      let t = null, iv = null;
+      const step = function () { goTo(S.hi + dir); };
+      btn.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        clearTimeout(t); clearInterval(iv);
+        t = setTimeout(function () {
+          iv = setInterval(step, 120);
+        }, 380);
+      });
+      const stop = function () { clearTimeout(t); clearInterval(iv); t = iv = null; };
+      btn.addEventListener('pointerup', stop);
+      btn.addEventListener('pointerleave', stop);
+      btn.addEventListener('pointercancel', stop);
+    });
+
+    el.speedBtn.addEventListener('click', function () {
+      const opts = S.rates;
+      const cur = opts.findIndex(function (x) { return Math.abs(x - S.rate) < 1e-6; });
+      let pick = null;
+      for (let k = 1; k <= opts.length; k++) {   // 跳过重复值，否则会“点了没反应”
+        const cand = opts[(cur + k + opts.length) % opts.length];
+        if (Math.abs(cand - S.rate) > 1e-6) { pick = cand; break; }
+      }
+      if (pick === null) { toast('四个档位都一样，没得切'); return; }
+      applyRate(pick);
+    });
+
+    el.rateInputs.addEventListener('change', onRateChange);
+
+    el.chapterSelect.addEventListener('change', function () {
+      pause();
+      loadChapter(parseInt(el.chapterSelect.value, 10));
+    });
+
+    el.gearBtn.addEventListener('click', openPanel);
+    el.panelClose.addEventListener('click', closePanel);
+    el.bookBtn.addEventListener('click', openBook);
+    el.bookClose.addEventListener('click', closeBook);
+
+    // 快捷键面板：悬停打开，离开稍等关闭；点一下也能开/关（触屏）
+    el.helpBtn.addEventListener('mouseenter', openKeys);
+    el.helpBtn.addEventListener('mouseleave', scheduleCloseKeys);
+    el.keysPanel.addEventListener('mouseenter', function () { clearTimeout(KP.hideTimer); });
+    el.keysPanel.addEventListener('mouseleave', scheduleCloseKeys);
+    el.helpBtn.addEventListener('click', function () {
+      if (el.keysPanel.classList.contains('hidden')) openKeys(); else closeKeys();
+    });
+
+    // 复习台：Keyword / Fuzzy 切换
+    el.bookMode.addEventListener('click', function () {
+      S.searchMode = (S.searchMode === 'fuzzy') ? 'keyword' : 'fuzzy';
+      saveSet({ searchMode: S.searchMode });
+      refreshModeUI();
+      renderBook();
+      toast(S.searchMode === 'fuzzy' ? '模糊搜索：漏字母也能找到' : '关键词搜索：要求一字不差');
+    });
+    refreshModeUI();
+
+    // 复习台：搜索（防抖 120ms）
+    let searchTimer = null;
+    el.bookSearch.addEventListener('input', function () {
+      S.q = el.bookSearch.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(renderBook, 120);
+    });
+    el.bookSearch.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); el.bookSearch.value = ''; S.q = ''; renderBook(); }
+      if (e.key === 'Enter') { e.preventDefault(); renderBook(); }
+    });
+
+    // 三种播放：一遍 / 循环 / 每句 3 遍
+    el.pbOnce.addEventListener('click', function () { startPL('once'); });
+    el.pbLoop.addEventListener('click', function () { startPL('loop'); });
+    el.pbEach.addEventListener('click', function () { startPL('each'); });
+    el.plStop.addEventListener('click', function () { endPL('已停止复习播放'); });
+    el.sheetClose.addEventListener('click', closeSheet);
+    el.actRender.addEventListener('click', renderSheet);
+    el.actEdit.addEventListener('click', function () {
+      setSheetMode('edit');
+      setTimeout(function () {
+        try {
+          el.sheetNote.focus();
+          el.sheetNote.setSelectionRange(el.sheetNote.value.length, el.sheetNote.value.length);
+        } catch (err) {}
+      }, 60);
+    });
+
+    // 悬停：进入延迟 220ms（扫过一行字不会到处弹窗），移出延迟 520ms
+    el.stage.addEventListener('pointerover', function (e) {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      const t = tipTargetOf(e.target);
+      if (!t) return;
+      clearTimeout(tipHideTimer);
+      if (tipOwner === t.sp) return;
+      clearTimeout(tipShowTimer);
+      tipShowTimer = setTimeout(function () { showTip(t.sp, t.si, t.ti); }, 220);
+    });
+
+    el.stage.addEventListener('pointerout', function (e) {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      if (!tipTargetOf(e.target)) return;
+      clearTimeout(tipShowTimer);
+      hideTipLater();
+    });
+
+    // 鼠标跨进小窗 → 取消关闭；离开小窗 → 再等 0.5 秒
+    el.tip.addEventListener('pointerenter', function () { clearTimeout(tipHideTimer); });
+    el.tip.addEventListener('pointerleave', hideTipLater);
+    // 正文滚走 / 窗口变化就收窗；但「在小窗自己里面滚内容」不能算，
+    // 不然滚轮一动窗就没了（capture 阶段收得到小窗内部的 scroll，必须排除）
+    window.addEventListener('scroll', function (e) {
+      if (e.target === el.tip || (el.tip.contains && el.tip.contains(e.target))) return;
+      hideTip();
+    }, true);
+    window.addEventListener('resize', hideTip);
+
+    el.markBtn.addEventListener('click', function () { beginMark(); });
+
+    el.durIn.addEventListener('change', function () {
+      const v = clampDur(el.durIn.value);
+      el.durIn.value = v;
+      saveSet({ tmrMin: v });
+    });
+    el.repSel.addEventListener('change', function () {
+      saveSet({ tmrRounds: parseInt(el.repSel.value, 10) || 1 });
+    });
+    el.timerBtn.addEventListener('click', function () {
+      if (TMR.on) stopTMR('定时播放已停止');
+      else startTMR();
+    });
+    el.blackBtn.addEventListener('click', toggleBlack);
+    el.blackout.addEventListener('click', function () { setBlack(false); });
+
+    // 页面切走再回来，重新申请「别让屏幕睡」；定时还在就补上
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && TMR.on) lockScreen();
+    });
+
+    el.setEach.addEventListener('change', function () {
+      S.each = clampEach(el.setEach.value);
+      el.setEach.value = S.each;
+      saveSet({ each: S.each });
+      refreshEachLabel();
+      toast('复习播放：每句 ' + S.each + ' 遍');
+    });
+
+    el.setLead.addEventListener('change', function () {
+      S.lead = parseFloat(el.setLead.value);
+      saveSet({ lead: S.lead });
+    });
+    el.setWin.addEventListener('change', function () {
+      S.win = parseInt(el.setWin.value, 10);
+      S.ws = null;
+      saveSet({ win: S.win });
+      renderWindow(true);
+    });
+    el.setFont.addEventListener('change', function () {
+      S.font = parseFloat(el.setFont.value);
+      saveSet({ font: S.font });
+      fitFont();
+    });
+    el.setDark.addEventListener('change', function () {
+      document.documentElement.dataset.dark = el.setDark.checked ? '1' : '0';
+      saveSet({ dark: el.setDark.checked });
+    });
+
+    el.exportBtn.addEventListener('click', doExport);
+    el.importBtn.addEventListener('click', function () { el.importFile.click(); });
+    el.importFile.addEventListener('change', function () {
+      if (el.importFile.files[0]) doImport(el.importFile.files[0]);
+      el.importFile.value = '';
+    });
+    el.clearBtn.addEventListener('click', function () {
+      if (el.clearBtn.dataset.armed !== '1') {
+        el.clearBtn.dataset.armed = '1';
+        el.clearBtn.textContent = '再点一次确认清空';
+        setTimeout(function () {
+          el.clearBtn.dataset.armed = '';
+          el.clearBtn.textContent = '清空全部注释';
+        }, 3000);
+        return;
+      }
+      HPStore.clearAll();
+      el.clearBtn.dataset.armed = '';
+      el.clearBtn.textContent = '清空全部注释';
+      refreshAfterNoteChange();
+      toast('已清空（旧数据留在备份槽里）');
+    });
+
+    el.sheetNote.addEventListener('input', function () {
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(function () { liveNote(); }, 300);
+    });
+    el.sheetNote.addEventListener('blur', function () { liveNote(); });
+
+    function liveNote() {
+      if (!S.sheet) return;
+      const key = S.sheet.key;
+      const val = el.sheetNote.value;
+      if (!val.trim()) {
+        const e = HPStore.getEntry(key);
+        if (e) { HPStore.upsert(key, { note: '', kind: '待补' }); refreshAfterNoteChange(); }
+        return;
+      }
+      HPStore.upsert(key, { note: val.trim(), display: S.sheet.display });
+      refreshAfterNoteChange();
+      const occ = (S.chapIndex.index.get(key) || []).length;
+      el.sheetMeta.textContent = '已记录 · 本章出现 ' + occ + ' 处';
+      el.actDel.classList.remove('hidden');
+    }
+
+    el.kinds.addEventListener('click', function (e) {
+      const k = e.target.closest('.k');
+      if (!k || !S.sheet) return;
+      HPStore.upsert(S.sheet.key, { display: S.sheet.display, kind: k.dataset.kind });
+      el.kinds.querySelectorAll('.k').forEach(function (x) { x.classList.toggle('kind-on', x === k); });
+      refreshAfterNoteChange();
+    });
+
+    // 附加标签（幽默 / 启发）：再点一下取消，可多选
+    el.kindsMore.addEventListener('click', function (e) {
+      const k = e.target.closest('.k');
+      if (!k || !S.sheet) return;
+      const tags = HPStore.toggleTag(S.sheet.key, k.dataset.tag, S.sheet.display) || [];
+      el.kindsMore.querySelectorAll('.k').forEach(function (x) {
+        x.classList.toggle('kind-on', tags.indexOf(x.dataset.tag) >= 0);
+      });
+      refreshAfterNoteChange();
+    });
+
+    el.actReplay.addEventListener('click', function () { playSentence(S.sheet.si, 1); });
+    el.actLoop.addEventListener('click', function () { playSentence(S.sheet.si, 3); });
+    el.actDel.addEventListener('click', function () {
+      if (S.sheet) { HPStore.remove(S.sheet.key); closeSheet(); refreshAfterNoteChange(); toast('已删除'); }
+    });
+    el.actOcc.addEventListener('click', function () {
+      if (!S.sheet) return;
+      const list = S.chapIndex.index.get(S.sheet.key) || [];
+      const cur = list.findIndex(function (o) { return o.s === S.sheet.si; });
+      const nxt = list[(cur + 1) % list.length];
+      if (nxt) goTo(nxt.s, { play: true });
+    });
+
+    // 音频事件
+    audio.addEventListener('play', function () { S.playing = true; el.playBtn.textContent = '❚❚'; startLoop(); });
+    audio.addEventListener('pause', function () { S.playing = false; el.playBtn.textContent = '▶'; });
+    audio.addEventListener('seeked', updateAll);
+    audio.addEventListener('timeupdate', function () { updateAll(); if (TMR.on) tmrTick(); });   // 播着也盯一眼：rAF 被节流时单句边界照样停
+    audio.addEventListener('ended', function () {
+      if (TMR.on) {
+        const next = S.ch.meta.chapter + 1;
+        const has = S.index.chapters.some(function (c) { return c.chapter === next; });
+        if (has) {
+          S.playing = false;
+          TMR.lastCT = null;
+          TMR.self = true;
+          loadChapter(next, { si: 0, play: true });
+          TMR.self = false;
+          return;
+        }
+        tmrFinish('全书听完，定时结束');
+        return;
+      }
+      S.playing = false; el.playBtn.textContent = '▶'; toast('本章结束');
+    });
+    audio.addEventListener('error', function () { toast('音频载入失败，检查 audio/ 目录'); });
+
+    // 键盘
+    window.addEventListener('keydown', function (e) {
+      const tag = (e.target && e.target.tagName) || '';
+
+      // ⌘/Ctrl + Enter：词卡里的“渲染”
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (!el.sheet.classList.contains('hidden')) { e.preventDefault(); renderSheet(); }
+        return;
+      }
+
+      // Esc：先关小窗，再关卡片 / 复习播放 / 复习台 —— 文本框里按下也认
+      if (e.key === 'Escape') {
+        if (!el.blackout.classList.contains('hidden')) { setBlack(false); return; }
+        if (!el.tip.classList.contains('hidden')) { hideTip(); return; }
+      if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }
+        if (!el.sheet.classList.contains('hidden')) { closeSheet(); return; }
+        if (PL.running) { endPL('已停止复习播放'); return; }
+        if (!el.book.classList.contains('hidden')) { closeBook(); return; }
+        if (!el.panel.classList.contains('hidden')) { closePanel(); return; }
+        if (S.sel) { S.sel = null; paintSelection(); hint(''); }
+        return;
+      }
+
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'INPUT') return;
+      // ⌘ , / Ctrl , 打开设置（mac 的老习惯）
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        if (el.panel.classList.contains('hidden')) el.gearBtn.click();
+        return;
+      }
+      // 带 ⌘ / Ctrl / Alt 的组合键（⌘R 刷新、Shift⌘R 硬刷新、⌘L……）让给系统
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'ArrowRight') { e.preventDefault(); nextSentence(); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); prevSentence(); }
+      else if (e.key === ' ') { e.preventDefault(); toggle(); }
+      else if (e.key === 'l' || e.key === 'L') { loopSentence(3); }
+      else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        if (el.book.classList.contains('hidden')) el.bookBtn.click();
+        else closeBook();
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        beginMark();
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        if (TMR.on) stopTMR('定时播放已停止');
+        else startTMR();
+      } else if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        toggleBlack();
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        if (el.panel.classList.contains('hidden')) el.gearBtn.click();
+        else closePanel();
+      }
+    });
+
+    let rt = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(rt);
+      rt = setTimeout(function () { fitFont(); renderWindow(true); }, 200);
+    });
+
+    window.addEventListener('beforeunload', function () {
+      if (S.ch) HPStore.setPos(S.ch.meta.chapter, audio.currentTime);
+    });
+  }
+
+  function fmtRate(r) { return (r === 1 ? '1.0' : String(r)) + 'x'; }
+  function fmtNum(r) {
+    const v = Math.round(r * 100) / 100;
+    return Number.isInteger(v) ? v.toFixed(1) : String(v);   // 1 → 1.0，看着像速度
+  }
+
+  /* 四个档位：坏值回到默认，超出 0.5–2.5 的范围不认 */
+  function normalizeRates(list) {
+    const def = [0.75, 0.9, 1, 1.15];
+    const out = [];
+    for (let i = 0; i < 4; i++) {
+      const v = Number(Array.isArray(list) ? list[i] : NaN);
+      out.push(isFinite(v) && v >= 0.5 && v <= 2.5 ? Math.round(v * 100) / 100 : def[i]);
+    }
+    return out;
+  }
+
+  function buildRateInputs() {
+    el.rateInputs.innerHTML = '';
+    S.rates.forEach(function (r, i) {
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.className = 'rate-in';
+      inp.min = '0.5';
+      inp.max = '2.5';
+      inp.step = '0.05';
+      inp.inputMode = 'decimal';
+      inp.value = fmtNum(r);
+      inp.dataset.i = String(i);
+      el.rateInputs.appendChild(inp);
+    });
+  }
+
+  function applyRate(r) {
+    S.rate = r;
+    audio.playbackRate = r;
+    el.speedBtn.textContent = fmtRate(r);
+    saveSet({ rate: r });
+  }
+
+  function onRateChange(e) {
+    const inp = e.target;
+    if (!inp || !inp.classList || !inp.classList.contains('rate-in')) return;
+    const i = Number(inp.dataset.i);
+    const old = S.rates[i];
+    const v = parseFloat(inp.value);
+
+    if (!isFinite(v) || v < 0.5 || v > 2.5) {
+      inp.classList.add('bad');
+      inp.value = fmtNum(old);
+      toast('速度要在 0.5x 到 2.5x 之间');
+      setTimeout(function () { inp.classList.remove('bad'); }, 1200);
+      return;
+    }
+
+    const r = Math.round(v * 100) / 100;
+    S.rates[i] = r;
+    inp.value = fmtNum(r);
+    saveSet({ rates: S.rates.slice() });
+
+    // 改的正好是现在在用的那一档，就立刻生效，不用再点一次顶栏
+    if (Math.abs(old - S.rate) < 1e-6) applyRate(r);
+  }
+
+  /* ==================== 启动 ==================== */
+  bind();
+  boot();
+
+})();

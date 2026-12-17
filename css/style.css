@@ -1,0 +1,342 @@
+:root{
+  --bg:#FAF8F3; --fg:#1C1C1E; --dim:#8C8778;
+  --line:#E5DFD2; --accent:#7B1E22; --accent-soft:#F3E6E2;
+  --mark:#EAE2CF; --mark-2:#D9E6E0; --card:#FFFFFF;
+  --fs:34px; --lh:1.45;
+}
+html[data-dark="1"]{
+  --bg:#14130F; --fg:#EDE8DC; --dim:#7E796C;
+  --line:#2A2822; --accent:#C2695F; --accent-soft:#2A1E1C;
+  --mark:#3A3326; --mark-2:#22322C; --card:#1B1A15;
+}
+*{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+html,body{height:100%;}
+body{
+  margin:0; background:var(--bg); color:var(--fg);
+  font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+  display:flex; flex-direction:column; overflow:hidden;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+
+/* ---------- 顶栏 ---------- */
+/* 顶栏中间的「听多久 / 重复几轮 / 开始 / 黑屏」 */
+.top-mid{display:flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0;}
+.top-num{
+  width:52px; font:inherit; font-size:13px; text-align:center;
+  padding:4px 6px; border-radius:8px; border:1px solid var(--line);
+  background:var(--bg); color:var(--fg); font-variant-numeric:tabular-nums;
+}
+.top-num:focus{outline:none; border-color:var(--accent);}
+.top-num::-webkit-outer-spin-button,
+.top-num::-webkit-inner-spin-button{-webkit-appearance:none; margin:0;}
+.top-unit{font-size:12px; color:var(--dim);}
+.top-sel{
+  font:inherit; font-size:12px; padding:4px 6px; border-radius:8px;
+  border:1px solid var(--line); background:var(--bg); color:var(--fg);
+}
+#timerBtn.on{background:var(--accent); color:#fff; border-color:var(--accent);}
+#blackBtn.on{background:var(--accent-soft); color:var(--fg);}
+
+/* 黑屏：满屏纯黑，点一下退出（遮罩本身吃掉点击） */
+.blackout{
+  position:fixed; inset:0; z-index:9999; background:#000; cursor:none;
+}
+
+#top{
+  flex:0 0 auto; display:flex; align-items:center; justify-content:space-between;
+  gap:10px; padding:10px 14px 6px; border-bottom:1px solid var(--line);
+}
+.top-left,.top-right{display:flex; align-items:center; gap:8px; min-width:0;}
+#chapterSelect{
+  font:inherit; font-size:13px; color:var(--fg); background:transparent;
+  border:1px solid var(--line); border-radius:8px; padding:4px 6px; max-width:38vw;
+}
+#chapterTitle{
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.mono{font-family:ui-monospace,Menlo,monospace; font-variant-numeric:tabular-nums;}
+.dim{color:var(--dim);}
+.small{font-size:13px;}
+.tiny{font-size:11.5px;}
+
+.chip{
+  font:inherit; font-size:12.5px; color:var(--fg);
+  background:transparent; border:1px solid var(--line); border-radius:999px;
+  padding:5px 11px; cursor:pointer;
+}
+.chip:hover{background:var(--accent-soft);}
+.chip.icon{padding:5px 9px;}
+.chip.danger{color:var(--accent); border-color:var(--accent);}
+.hidden{display:none !important;}
+
+/* ---------- 正文 ---------- */
+#stage{
+  flex:1 1 auto; position:relative; overflow:hidden;
+  padding:0 clamp(16px,4vw,64px);
+  display:flex; flex-direction:column; justify-content:center;
+  font-family:Georgia,"Iowan Old Style","Times New Roman",serif;
+  font-size:var(--fs); line-height:var(--lh);
+  cursor:text; user-select:none;
+}
+.line{
+  margin:0 0 calc(var(--fs)*0.35) 0; padding-left:14px;
+  border-left:4px solid transparent;
+  opacity:.62; transition:opacity .18s ease, color .18s ease;
+  text-wrap:pretty;
+}
+.line.cur{opacity:1; font-weight:600; border-left-color:var(--accent);}
+.line.sel{opacity:1; background:var(--accent-soft);}
+
+.tok{
+  position:relative; padding:2px 1px; border-radius:3px;
+  cursor:pointer; word-break:keep-all; white-space:nowrap;
+  display:inline-block;
+}
+.tok:hover{background:var(--accent-soft);}
+.tok.tapped{background:var(--accent-soft); box-shadow:inset 0 -2px 0 var(--accent);}
+.tok.w-marked{background:transparent; box-shadow:inset 0 -2px 0 var(--accent);}
+.tok.w-pending{box-shadow:inset 0 -2px 0 var(--dim); border-bottom:1px dashed var(--dim);}
+.tok.w-phrase{background:var(--mark-2); box-shadow:inset 3px 0 0 var(--dim), inset -3px 0 0 var(--dim);}
+.tok.in-range{background:var(--accent-soft);}
+
+/* ---------- 底栏 ---------- */
+#bottom{
+  flex:0 0 auto; display:flex; flex-wrap:wrap; align-items:center; justify-content:center;
+  gap:clamp(8px,3vw,28px); padding:8px 12px calc(10px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--line); background:var(--bg);
+}
+.nav{
+  width:60px; height:60px; border-radius:14px; border:1px solid var(--line);
+  background:transparent; color:var(--fg); font-size:20px; cursor:pointer;
+}
+.nav:hover{background:var(--accent-soft);}
+.nav:active{transform:scale(.96);}
+.play{
+  width:72px; height:72px; border-radius:50%; border:none;
+  background:var(--fg); color:var(--bg); font-size:26px; cursor:pointer;
+}
+.subbar{
+  flex:0 0 100%; display:flex; align-items:center; justify-content:center;
+  gap:8px; flex-wrap:wrap; margin-top:2px;
+  text-decoration:none;
+}
+button, select, .chip, #stats{ text-decoration:none !important; }
+
+/* ---------- 词卡 ---------- */
+.sheet{
+  position:fixed; left:0; right:0; bottom:0; z-index:40;
+  background:var(--card); border-top:1px solid var(--line);
+  border-radius:16px 16px 0 0; box-shadow:0 -12px 40px rgba(0,0,0,.12);
+  padding:12px 16px calc(14px + env(safe-area-inset-bottom));
+  max-height:78vh; overflow:auto;
+  animation:up .18s ease;
+}
+@keyframes up{from{transform:translateY(14px); opacity:0;}to{transform:none; opacity:1;}}
+.sheet-head{display:flex; align-items:flex-start; justify-content:space-between; gap:10px;}
+.sheet-word{
+  font-family:Georgia,serif; font-size:26px; font-weight:600; line-height:1.2;
+}
+#sheetNote{
+  width:100%; margin:10px 0 8px; padding:10px 12px;
+  font:inherit; font-size:15px; line-height:1.5; color:var(--fg);
+  background:var(--bg); border:1px solid var(--line); border-radius:10px; resize:vertical;
+}
+#sheetNote:focus{outline:none; border-color:var(--accent);}
+.kinds{display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;}
+.kind-on{background:var(--accent); color:#fff; border-color:var(--accent);}
+.sheet-actions{display:flex; gap:6px; flex-wrap:wrap;}
+
+/* ---------- Markdown 渲染（词卡阅读态 / 悬停小窗共用） ---------- */
+.md{font-size:14.5px; line-height:1.62; color:var(--fg); word-break:break-word;}
+.md p{margin:0 0 .62em;}
+.md h1,.md h2,.md h3,.md h4{
+  margin:.75em 0 .35em; line-height:1.3; font-weight:700; letter-spacing:0;
+}
+.md h1{font-size:1.32em;} .md h2{font-size:1.2em;}
+.md h3{font-size:1.1em;} .md h4{font-size:1em;}
+.md h1:first-child,.md h2:first-child,.md h3:first-child,.md p:first-child{margin-top:0;}
+.md ul,.md ol{margin:.2em 0 .7em; padding-left:1.4em;}
+.md li{margin:.16em 0;}
+.md blockquote{
+  margin:.5em 0; padding:.4em .8em; border-left:3px solid var(--accent);
+  background:var(--accent-soft); border-radius:0 8px 8px 0; color:var(--fg);
+}
+.md code{
+  font-family:ui-monospace,Menlo,monospace; font-size:.92em;
+  background:var(--mark); padding:1px 5px; border-radius:5px;
+}
+.md pre.md-code{
+  margin:.5em 0; padding:10px 12px; border-radius:10px;
+  background:var(--mark); overflow-x:auto; white-space:pre;
+}
+.md pre.md-code code{background:none; padding:0; font-size:12.5px;}
+.md .md-table{border-collapse:collapse; margin:.5em 0; width:100%; font-size:13.5px;}
+.md .md-table th,.md .md-table td{
+  border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top;
+}
+.md .md-table th{background:var(--mark); font-weight:600;}
+.md hr{border:none; border-top:1px solid var(--line); margin:.85em 0;}
+.md a{color:var(--accent); text-decoration:underline;}
+.md i{color:var(--dim);}
+
+/* 阅读态：半个屏幕高，超出垂直滚动 */
+.md-pane{
+  height:50vh; max-height:50vh; overflow-y:auto; overflow-x:hidden;
+  padding:10px 12px; margin:10px 0 4px;
+  background:var(--bg); border:1px solid var(--line); border-radius:12px;
+  overscroll-behavior:contain;
+  font-size:15px; line-height:1.66;
+}
+.md-pane h3{font-size:1.16em;}
+.md-pane::after{content:""; display:block; height:2px;}
+
+/* ---------- 悬停小窗 ---------- */
+.tip{
+  position:fixed; z-index:45; width:400px; max-width:min(92vw,400px);
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  box-shadow:0 14px 40px rgba(0,0,0,.18);
+  padding:10px 12px 8px;
+  animation:tipin .12s ease;
+}
+@keyframes tipin{from{opacity:0; transform:translateY(3px);} to{opacity:1; transform:none;}}
+.tip-head{display:flex; align-items:baseline; gap:8px; margin-bottom:6px;}
+.tip-word{font-family:Georgia,serif; font-size:17px; font-weight:700;}
+.tip-body{max-height:min(34vh,240px); min-height:84px; overflow-y:auto; padding-right:4px;}
+.tip-foot{margin-top:6px; border-top:1px solid var(--line); padding-top:5px;}
+
+/* ---------- 面板 ---------- */
+.panel{
+  position:fixed; inset:0; z-index:50; background:var(--card);
+  display:flex; flex-direction:column; padding-top:env(safe-area-inset-top);
+}
+.panel-head{
+  flex:0 0 auto; display:flex; align-items:center; justify-content:space-between;
+  gap:10px; padding:14px 16px; border-bottom:1px solid var(--line); font-size:15px;
+}
+.panel-body{flex:1 1 auto; overflow:auto; padding:14px 16px calc(24px + env(safe-area-inset-bottom));}
+.row{display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 0; font-size:14px;}
+.row.split{gap:8px; justify-content:flex-start;}
+.row select{
+  font:inherit; font-size:13px; padding:4px 8px; border-radius:8px;
+  border:1px solid var(--line); background:var(--bg); color:var(--fg);
+}
+/* 设置里的单个数字框（每句复习几遍） */
+.row .num{
+  width:64px; font:inherit; font-size:13px; text-align:center;
+  padding:4px 6px; border-radius:8px;
+  border:1px solid var(--line); background:var(--bg); color:var(--fg);
+  font-variant-numeric:tabular-nums; -moz-appearance:textfield;
+}
+.row .num:focus{outline:none; border-color:var(--accent);}
+.row .num::-webkit-outer-spin-button,
+.row .num::-webkit-inner-spin-button{-webkit-appearance:none; margin:0;}
+
+/* 播放速度档位：四个可改的数字框 */
+.rates{display:flex; align-items:center; gap:6px;}
+.rate-in{
+  width:70px; font:inherit; font-size:13px; text-align:center;
+  padding:4px 6px; border-radius:8px;
+  border:1px solid var(--line); background:var(--bg); color:var(--fg);
+  font-variant-numeric:tabular-nums;
+}
+.rate-in:focus{outline:none; border-color:var(--accent);}
+.rate-in.bad{border-color:var(--accent); background:var(--accent-soft);}
+.rate-in::-webkit-outer-spin-button,
+.rate-in::-webkit-inner-spin-button{-webkit-appearance:none; margin:0;}
+
+#bookList .item{
+  display:block; width:100%; text-align:left; padding:10px 0;
+  border:none; border-bottom:1px solid var(--line); background:none; color:var(--fg);
+  cursor:pointer; font:inherit;
+}
+#bookList .item:hover{background:var(--accent-soft);}
+#bookList .w{font-family:Georgia,serif; font-size:17px; font-weight:600;}
+#bookList .n{font-size:13px; color:var(--dim); margin-top:2px;}
+#bookList .item .badge{
+  display:inline-block; font-size:11.5px; line-height:1.5; padding:1px 6px;
+  border:1px solid var(--line); border-radius:999px; color:var(--dim); margin-right:5px;
+}
+#bookList .item .badge.on{border-color:var(--accent); color:var(--accent);}
+#bookList .item .badge.tag{background:var(--mark-2); border-color:var(--mark-2); color:var(--fg);}
+#bookList .book-sep{
+  font-size:12.5px; color:var(--dim); padding:12px 0 6px; margin-top:4px;
+  border-top:1px dashed var(--line);
+}
+
+/* ---------- 复习台工具条 ---------- */
+.book-tools{margin-bottom:10px;}
+.book-modes{display:flex; align-items:center; gap:8px; margin-top:8px;}
+#bookMode.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+#bookSearch{
+  width:100%; font:inherit; font-size:14px; color:var(--fg);
+  background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:8px 11px;
+}
+#bookSearch:focus{outline:none; border-color:var(--accent);}
+.filters{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;}
+.filters .chip.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+.filters .chip .cnt{opacity:.62; margin-left:4px; font-variant-numeric:tabular-nums;}
+.book-play{display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:12px;
+  padding-bottom:10px; border-bottom:1px solid var(--line);}
+.book-play .chip{white-space:nowrap;}
+
+/* 主页的复习播放进度条 */
+.plbar{
+  flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:7px 14px; background:var(--accent-soft); border-bottom:1px solid var(--line);
+  font-size:13px; color:var(--fg);
+}
+.plbar .chip{background:transparent;}
+
+/* ---------- 快捷键悬停面板 ---------- */
+.keys-panel{
+  position:fixed; top:52px; right:14px; z-index:55; width:290px;
+  max-width:min(92vw,290px);
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  box-shadow:0 14px 40px rgba(0,0,0,.18);
+  padding:12px 14px; animation:tipin .12s ease;
+}
+.keys-title{font-size:13px; font-weight:700; margin-bottom:6px;}
+.keys-row{display:flex; align-items:center; justify-content:space-between; gap:14px; padding:5px 0; font-size:13px;}
+.keys-row .kbd{
+  flex:0 0 96px; text-align:center;
+  font-family:ui-monospace,Menlo,monospace; font-size:12px;
+  border:1px solid var(--line); border-bottom-width:2px; border-radius:6px;
+  background:var(--bg); color:var(--fg); padding:2px 7px;
+}
+.keys-row .desc{color:var(--fg);}
+.keys-note{margin:8px 0 0;}
+
+/* 搜索命中的高亮：精确子串金色，模糊（漏字母）用虚线框 */
+mark.hl{
+  background:#E8B93E; color:#1C1C1E; border-radius:3px; padding:0 2px;
+}
+html[data-dark="1"] mark.hl{background:#E8B93E; color:#14130F;}
+mark.hl-f{
+  background:transparent; color:inherit; border-bottom:2px dotted #E8B93E; padding:0 1px;
+}
+
+/* 复习台条目里的原句 */
+#bookList .n.sent{
+  font-family:Georgia,serif; font-size:14px; color:var(--fg);
+  line-height:1.5; margin-top:3px;
+}
+
+/* ---------- 提示 ---------- */
+.toast{
+  position:fixed; left:50%; bottom:19vh; transform:translateX(-50%);
+  background:rgba(28,28,30,.92); color:#fff; font-size:13px;
+  padding:9px 15px; border-radius:999px; z-index:60; max-width:80vw;
+}
+.hint{
+  position:fixed; left:50%; top:64px; transform:translateX(-50%);
+  background:var(--accent); color:#fff; font-size:12.5px;
+  padding:7px 14px; border-radius:999px; z-index:60;
+}
+
+@media (max-width:520px){
+  .row{flex-wrap:wrap; row-gap:6px;}
+  .rate-in{width:58px;}
+  #chapterTitle{display:none;}
+  .nav{width:52px; height:52px;}
+  .play{width:64px; height:64px;}
+}
