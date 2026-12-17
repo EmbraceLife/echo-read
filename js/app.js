@@ -492,8 +492,7 @@
     marks.forEach(function (m) {
       const entry = HPStore.getEntry(m.key);
       if (!entry) return;
-      const cls = (entry.type === 'phrase') ? 'w-phrase'
-        : ((entry.note && entry.note.trim()) ? 'w-marked' : 'w-pending');
+      const cls = ((entry.note && entry.note.trim()) ? 'w-marked' : 'w-pending');
       const spans = line.querySelectorAll('.tok');
       for (let k = m.s; k <= m.e; k++) {
         if (spans[k]) spans[k].classList.add(cls);

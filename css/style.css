@@ -155,7 +155,6 @@ html[data-dark="1"] .line-acts .la.front{color:#FF8E63; border-color:#FF8E63; ba
 .tok.tapped{background:var(--accent-soft); box-shadow:inset 0 -2px 0 var(--accent);}
 .tok.w-marked{background:transparent; box-shadow:inset 0 -2px 0 var(--accent);}
 .tok.w-pending{box-shadow:inset 0 -2px 0 var(--dim); border-bottom:1px dashed var(--dim);}
-.tok.w-phrase{background:var(--mark-2); box-shadow:inset 3px 0 0 var(--dim), inset -3px 0 0 var(--dim);}
 .tok.in-range{background:var(--accent-soft);}
 
 /* ---------- 底栏 ---------- */

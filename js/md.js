@@ -30,12 +30,16 @@ const HPMd = (function () {
     });
 
     s = esc(s)
+      // 作者手写的 <br> / <br/> / <br />：先转义成纯文本，行内处理完再放行
+      .replace(/&lt;br\s*\/?&gt;/gi, '\u0001')
       // 图片：本地不放图片文件，降级成一行文字说明
       .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<i>[图] $1</i>')
       .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
       .replace(/~~([^~]+)~~/g, '<del>$1</del>');
+
+    s = s.replace(/\u0001/g, '<br>');
 
     return s.replace(/\u0000(\d+)\u0000/g, function (m, i) {
       return '<code>' + esc(codes[Number(i)]) + '</code>';
