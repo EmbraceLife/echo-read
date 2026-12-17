@@ -61,6 +61,9 @@
     blackBtn: document.getElementById('blackBtn'),
     hlSel: document.getElementById('hlSel'),
     hlRot: document.getElementById('hlRot'),
+    baseBtn: document.getElementById('baseBtn'),
+    frontBtn: document.getElementById('frontBtn'),
+    lineActs: document.getElementById('lineActs'),
     timerInfo: document.getElementById('timerInfo'),
     blackout: document.getElementById('blackout'),
     bookMode: document.getElementById('bookMode'),
@@ -113,7 +116,9 @@
     each: 3,              // 复习「每句 N 遍」里的 N（设置里可改）
     searchMode: 'keyword', // keyword 精确 / fuzzy 模糊
     hl: 0,                // 高亮用第几种颜色
-    hlCycle: false        // 每句换一种颜色
+    hlCycle: false,       // 每句换一种颜色
+    marks: { base: null, front: null },  // 基准线 / 前锋线：{ch,si}，各只留一条
+    actSi: null           // 正在哪一行上悬停（给 Ctrl + 悬停的小按钮用）
   };
 
   /* 当前句高亮用的七种颜色：都挑亮的、暖的，孩子一眼分得清。
@@ -292,7 +297,10 @@
     el.setEach.value = S.each;
     S.hl = clamp(Math.round(Number(st.hl) || 0), 0, HL_COLORS.length - 1);
     S.hlCycle = !!st.hlCycle;
+    S.marks.base = normMark(st.markBase);
+    S.marks.front = normMark(st.markFront);
     syncHL();
+    syncMarks();
     refreshEachLabel();
     if (el.bookMode) refreshModeUI();     // 上次选的搜索模式，按钮一打开就亮对
     document.documentElement.dataset.dark = st.dark ? '1' : '0';
@@ -449,6 +457,8 @@
     S.ws = ws;
     el.stage.dataset.ready = '1';
 
+    if (!el.lineActs.classList.contains('hidden')) hideActs();
+
     const n = Math.min(S.ch.segments.length, ws + S.win);
     const frag = document.createDocumentFragment();
     for (let i = ws; i < n; i++) frag.appendChild(buildLine(i));
@@ -464,6 +474,9 @@
     const line = document.createElement('div');
     line.className = 'line';
     line.dataset.i = String(i);
+
+    const tag = markTagFor(i);
+    if (tag) line.appendChild(tag);
 
     seg.tokens.forEach(function (tk, k) {
       const sp = document.createElement('span');
@@ -511,6 +524,130 @@
       line.classList.toggle('cur', cur);
     }
     syncHL();
+  }
+
+  /* ==================== 基准线 / 前锋线 ====================
+     两条“书签”，各只有一条：基准线 = 扎扎实实学到的那一句，
+     前锋线 = 探索到的最远边界。存 {ch,si}，跟句子走，不跟时间走。 */
+  const MARK_DEF = {
+    base:  { label: '基准线', color: '#0E8A93' },
+    front: { label: '前锋线', color: '#D9551F' }
+  };
+
+  function normMark(v) {
+    if (!v || typeof v !== 'object') return null;
+    const ch = Number(v.ch), si = Number(v.si);
+    if (!Number.isFinite(ch) || !Number.isFinite(si) || ch <= 0 || si < 0) return null;
+    return { ch: ch, si: si };
+  }
+
+  function markAt(kind) { return S.marks[kind] || null; }
+
+  function syncMarks() {
+    ['base', 'front'].forEach(function (kind) {
+      const btn = (kind === 'base') ? el.baseBtn : el.frontBtn;
+      if (!btn) return;
+      const m = markAt(kind);
+      const def = MARK_DEF[kind];
+      btn.classList.toggle('set', !!m);
+      btn.setAttribute('aria-pressed', m ? 'true' : 'false');
+      btn.textContent = m ? def.label + ' · ' + m.ch + '-' + (m.si + 1) : def.label;
+    });
+  }
+
+  /* 这一行要不要挂标签（只在标记所在的那一章、那一句） */
+  function markTagFor(si) {
+    if (!S.ch) return null;
+    const ch = S.ch.meta.chapter;
+    const hits = [];
+    ['base', 'front'].forEach(function (kind) {
+      const m = markAt(kind);
+      if (m && m.ch === ch && m.si === si) hits.push(kind);
+    });
+    if (!hits.length) return null;
+    const wrap = document.createDocumentFragment();
+    hits.forEach(function (kind) {
+      const tag = document.createElement('span');
+      tag.className = 'line-tag ' + kind;
+      tag.textContent = MARK_DEF[kind].label;
+      wrap.appendChild(tag);
+    });
+    wrap.appendChild(document.createTextNode(' '));
+    return wrap;
+  }
+
+  function setMark(kind, si) {
+    if (!S.ch || si == null) return;
+    if (S.chapIndex && si >= S.ch.segments.length) return;
+    S.marks[kind] = { ch: S.ch.meta.chapter, si: si };
+    const patch = {};
+    patch[kind === 'base' ? 'markBase' : 'markFront'] = S.marks[kind];
+    saveSet(patch);
+    syncMarks();
+    renderWindow(true);
+    toast('第 ' + (si + 1) + ' 句标成了' + MARK_DEF[kind].label);
+  }
+
+  /* 点顶栏那两个按钮：跳到标记那句，然后一路往下自动播 */
+  function jumpToMark(kind) {
+    const m = markAt(kind);
+    const def = MARK_DEF[kind];
+    if (!m) {
+      toast('还没有' + def.label + '：按住 Ctrl（或 ⌘）点一下要标记的那句');
+      return;
+    }
+    if (TMR.on) stopTMR('', { quiet: true });
+    const same = S.ch && S.ch.meta.chapter === m.ch;
+    const label = '第 ' + m.ch + ' 章第 ' + (m.si + 1) + ' 句';
+    if (same) {
+      goTo(m.si, { play: true });
+      toast('从' + def.label + '（' + label + '）往后播');
+    } else {
+      pause();
+      loadChapter(m.ch, { si: m.si, play: true });
+      toast('跳到' + def.label + '（' + label + '），往后播');
+    }
+  }
+
+  /* ---------- Ctrl + 悬停：句子上方升起两个小按钮 ---------- */
+  let actsTimer = null;
+
+  function hideActs() {
+    clearTimeout(actsTimer);
+    el.lineActs.classList.add('hidden');
+    S.actSi = null;
+    el.stage.querySelectorAll('.line.act').forEach(function (l) { l.classList.remove('act'); });
+  }
+
+  function hideActsSoon() {
+    clearTimeout(actsTimer);
+    actsTimer = setTimeout(hideActs, 240);
+  }
+
+  function placeActs(line) {
+    const r = line.getBoundingClientRect();
+    const bar = el.lineActs;
+    bar.classList.remove('hidden');
+    const h = bar.offsetHeight || 34;
+    const w = bar.offsetWidth || 150;
+    let top = r.top - h - 6;
+    if (top < 52) top = Math.min(r.bottom + 6, window.innerHeight - h - 10);
+    let left = r.left;
+    left = Math.max(10, Math.min(left, window.innerWidth - w - 10));
+    bar.style.top = Math.round(top) + 'px';
+    bar.style.left = Math.round(left) + 'px';
+  }
+
+  function showActs(line) {
+    if (!line) return;
+    const si = Number(line.dataset.i);
+    clearTimeout(actsTimer);
+    if (S.actSi !== si) {
+      el.stage.querySelectorAll('.line.act').forEach(function (l) { l.classList.remove('act'); });
+      line.classList.add('act');
+      S.actSi = si;
+    }
+    placeActs(line);
   }
 
   function fitFont() {
@@ -819,6 +956,7 @@
   let press = null;
 
   el.stage.addEventListener('pointerdown', function (e) {
+    if (e.ctrlKey || e.metaKey) return;   // Ctrl/⌘ + 点是「打标记」，不是选词
     const sp = e.target.closest('.tok');
     if (!sp || sp.classList.contains('nohit')) return;
     S.touched = true;                 // 只要碰过正文，就别再“恢复上次进度”抢方向盘
@@ -2004,6 +2142,43 @@
       paintHi();
     });
 
+    /* 基准线 / 前锋线：顶栏按钮 = 跳到那儿往后播 */
+    el.baseBtn.addEventListener('click', function () { jumpToMark('base'); });
+    el.frontBtn.addEventListener('click', function () { jumpToMark('front'); });
+
+    /* 按住 Ctrl/⌘ 悬停某句 → 句子上方冒出两个小按钮；点一下就打上标签 */
+    el.stage.addEventListener('pointermove', function (e) {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const line = e.target.closest ? e.target.closest('.line') : null;
+      if (line) showActs(line);
+    });
+    el.stage.addEventListener('pointerleave', hideActsSoon);
+    el.lineActs.addEventListener('pointerenter', function () { clearTimeout(actsTimer); });
+    el.lineActs.addEventListener('pointerleave', hideActsSoon);
+    el.lineActs.addEventListener('click', function (e) {
+      const b = e.target.closest ? e.target.closest('[data-mark]') : null;
+      if (!b) return;
+      e.preventDefault();
+      const si = S.actSi;
+      if (si == null) { hideActs(); return; }
+      setMark(b.dataset.mark, si);
+      hideActs();
+    });
+    /* mac 上 Ctrl + 点是“右键”，会弹系统菜单 —— 这里拦掉，只用来打标记 */
+    el.stage.addEventListener('contextmenu', function (e) {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const line = e.target.closest ? e.target.closest('.line') : null;
+      if (!line) return;
+      e.preventDefault();
+      showActs(line);
+    });
+    window.addEventListener('keyup', function (e) {
+      if (e.key !== 'Control' && e.key !== 'Meta') return;
+      if (el.lineActs.matches(':hover')) return;   // 手已经在按钮上了，别收
+      hideActsSoon();
+    });
+    window.addEventListener('scroll', hideActs, true);
+
     el.exportBtn.addEventListener('click', doExport);
     el.importBtn.addEventListener('click', function () { el.importFile.click(); });
     el.importFile.addEventListener('change', function () {
@@ -2119,6 +2294,7 @@
       if (e.key === 'Escape') {
         if (!el.blackout.classList.contains('hidden')) { setBlack(false); return; }
         if (!el.tip.classList.contains('hidden')) { hideTip(); return; }
+        if (!el.lineActs.classList.contains('hidden')) { hideActs(); return; }
       if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }
         if (!el.sheet.classList.contains('hidden')) { closeSheet(); return; }
         if (PL.running) { endPL('已停止复习播放'); return; }

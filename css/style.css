@@ -76,6 +76,50 @@ body{
 .hl-sel option{color:#1C1C1E; background:#fff;}
 .hidden{display:none !important;}
 
+
+/* ---------- 基准线 / 前锋线 ---------- */
+.mark-chip{position:relative; padding-left:20px; color:var(--dim);}
+.mark-chip::before{
+  content:""; position:absolute; left:8px; top:50%; width:8px; height:8px;
+  margin-top:-4px; border-radius:50%; background:currentColor; opacity:.45;
+}
+.mark-chip.set{color:var(--fg); font-weight:600;}
+.mark-chip.set::before{opacity:1;}
+#baseBtn.set::before{background:#0E8A93;}
+#frontBtn.set::before{background:#D9551F;}
+#baseBtn:hover{background:#E4F2F3;}
+#frontBtn:hover{background:#FBE9E0;}
+html[data-dark="1"] #baseBtn:hover{background:#123033;}
+html[data-dark="1"] #frontBtn:hover{background:#33221A;}
+
+.line{position:relative;}
+.line.act{ outline:1px dashed var(--line); outline-offset:4px; border-radius:8px; }
+
+/* 句子上挂的小标签（正文里一直看得见） */
+.line-tag{
+  display:inline-block; vertical-align:-.18em; margin-right:10px;
+  font:600 10.5px/1.35 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+  letter-spacing:.04em; padding:3px 7px; border-radius:999px; color:#fff;
+  white-space:nowrap; user-select:none;
+}
+.line-tag.base{background:#0E8A93;}
+.line-tag.front{background:#D9551F;}
+
+/* 按住 Ctrl 悬停某句时，句子上方升起的两个小按钮 */
+.line-acts{
+  position:fixed; z-index:60; display:flex; gap:6px; padding:5px;
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  box-shadow:0 8px 22px rgba(0,0,0,.14);
+}
+html[data-dark="1"] .line-acts{box-shadow:0 8px 22px rgba(0,0,0,.55);}
+.line-acts .la{
+  font:inherit; font-size:12px; line-height:1; padding:7px 10px; border-radius:8px;
+  border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer;
+}
+.line-acts .la:hover{color:#fff;}
+.line-acts .la.base:hover{background:#0E8A93; border-color:#0E8A93;}
+.line-acts .la.front:hover{background:#D9551F; border-color:#D9551F;}
+
 /* ---------- 正文 ---------- */
 #stage{
   flex:1 1 auto; position:relative; overflow:hidden;

@@ -14,6 +14,10 @@
   <div class="top-left">
     <select id="chapterSelect" aria-label="章节"></select>
     <span id="chapterTitle" class="dim small"></span>
+    <button id="baseBtn" class="chip mark-chip" aria-pressed="false"
+      title="基准线：扎扎实实学到的那一句。按住 Ctrl（或 ⌘）点一下某句，就能把基准线挪过去；点这个按钮，从基准线那句开始往后自动播。">基准线</button>
+    <button id="frontBtn" class="chip mark-chip" aria-pressed="false"
+      title="前锋线：探索到的最远边界。按住 Ctrl（或 ⌘）点一下某句，就能把前锋线挪过去；点这个按钮，从前锋线那句开始往后自动播。">前锋线</button>
   </div>
   <div class="top-mid">
     <input type="number" id="durIn" class="top-num" min="1" max="60" step="1" value="30" aria-label="听多少分钟" title="听多少分钟（1–60）">
@@ -201,11 +205,17 @@
   <div class="keys-row"><span class="kbd">L</span><span class="desc">本句循环 3 遍</span></div>
   <div class="keys-row"><span class="kbd">Esc</span><span class="desc">关闭当前面板 / 词卡</span></div>
   <div class="keys-row"><span class="kbd">⌘/Ctrl + 回车</span><span class="desc">词卡里渲染 Markdown</span></div>
+  <div class="keys-row"><span class="kbd">Ctrl/⌘ + 点句子</span><span class="desc">冒出「基准线 / 前锋线」两个小按钮</span></div>
   <div class="keys-row"><span class="kbd">S</span><span class="desc">打开 / 关闭设置（⌘ , 也行）</span></div>
   <div class="keys-row"><span class="kbd">R</span><span class="desc">打开 / 关闭复习台</span></div>
   <div class="keys-row"><span class="kbd">P</span><span class="desc">标记短语（再按 P 取消）</span></div>
   <div class="keys-row"><span class="kbd">按住 ◀ ▶</span><span class="desc">连续跳句</span></div>
   <p class="keys-note dim tiny">在搜索框 / 文本框里打字时，方向键和空格不触发上面的快捷键。</p>
+</div>
+
+<div id="lineActs" class="line-acts hidden" role="menu" aria-label="给这句话打标记">
+  <button data-mark="base" class="la base">基准线</button>
+  <button data-mark="front" class="la front">前锋线</button>
 </div>
 
 <div id="blackout" class="blackout hidden" aria-label="黑屏中，点一下退出"></div>
