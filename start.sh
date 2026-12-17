@@ -6,6 +6,7 @@
 #   NO_OPEN=1 bash start.sh      不自动开浏览器
 #   LAN=1 bash start.sh          顺便给同一个 Wi-Fi 下的手机 / pad 用
 #   PY=python3.12 bash start.sh  指定解释器
+#   NO_SYNC=1 bash start.sh      跳过「同步公开仓库 + 提交 + 推送」这一步
 #
 # 为什么不直接双击 index.html：浏览器在 file:// 下会拦掉 fetch 数据请求，
 # 页面会白屏。这个 App 必须经 http 跑，所以统一走这个脚本。
@@ -28,6 +29,45 @@ if ! "$PY" -c "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)"; th
   echo "需要 Python 3.7 以上，当前：$("$PY" -V 2>&1)"
   exit 1
 fi
+
+# ---------- 顺手把公开仓库同步、提交、推送 ----------
+# 只在 ground truth 里做：目录里必须有 sync_public.sh，而且自己不能就是公开目录。
+# 任何一步失败都只警告、不拦启动——离线、没网、GitHub 挂了，也照样能听书。
+sync_public_quiet() {
+  local pub="${PUBLIC:-$HOME/Desktop/echo-read}"
+  [ "${NO_SYNC:-0}" = "1" ] && return 0
+  [ -f sync_public.sh ] || return 0
+  [ -d "$pub" ] || return 0
+  [ "$(cd "$pub" 2>/dev/null && pwd -P)" = "$(pwd -P)" ] && return 0
+
+  echo "==> 同步公开仓库：$pub"
+  if ! bash sync_public.sh >/dev/null 2>&1; then
+    echo "    ! 同步失败，先不管，继续启动"
+    return 0
+  fi
+
+  [ -d "$pub/.git" ] || return 0
+  if [ -z "$(git -C "$pub" status --porcelain 2>/dev/null)" ]; then
+    echo "    公开仓库没有变化"
+    return 0
+  fi
+
+  git -C "$pub" add -A >/dev/null 2>&1 || true
+  if git -C "$pub" commit -q -m "sync: $(date '+%Y-%m-%d %H:%M')" >/dev/null 2>&1; then
+    echo "    已提交：$(git -C "$pub" log -1 --format='%h %s')"
+  else
+    echo "    ! 提交失败，跳过推送"
+    return 0
+  fi
+
+  if GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=8" \
+       git -C "$pub" push -q origin HEAD >/dev/null 2>&1; then
+    echo "    已推送 GitHub"
+  else
+    echo "    ! 推送没成功（离线？），本地已提交，下次 bash start.sh 会自动补推"
+  fi
+}
+sync_public_quiet
 
 echo "==> 杀掉旧进程 port=$PORT"
 lsof -ti "tcp:$PORT" 2>/dev/null | xargs kill -9 2>/dev/null || true
