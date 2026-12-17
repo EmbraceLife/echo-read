@@ -634,10 +634,7 @@
   function placeActs(line) {
     const bar = el.lineActs;
     if (bar.parentNode !== line) line.appendChild(bar);   // 挂在这一行里，坐标天然对齐
-    bar.classList.remove('hidden');
-    // 第一行贴着屏幕顶端，就翻到下面去，别被裁掉
-    const above = line.getBoundingClientRect().top >= 78;
-    bar.classList.toggle('below', !above);
+    bar.classList.remove('hidden');                        // 水平、垂直都落在这句的正中
   }
 
   function showActs(line) {
@@ -2418,5 +2415,17 @@
   /* ==================== 启动 ==================== */
   bind();
   boot();
+
+  /* TEMP-TEST-HOOK：截图验证用，验完删 */
+  (function () {
+    const mk = new URLSearchParams(location.search).get('mk');
+    if (!mk) return;
+    setTimeout(function () {
+      setTimeout(function () {
+        const line = el.stage.querySelector('.line[data-i="' + mk + '"]');
+        if (line) showActs(line);
+      }, 5800);
+    }, 100);
+  })();
 
 })();
