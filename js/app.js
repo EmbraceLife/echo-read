@@ -2430,6 +2430,23 @@
     if (Math.abs(old - S.rate) < 1e-6) applyRate(r);
   }
 
+  /* 卡片复习要的两件事：跳到某章某句 / 只念那一句。
+     卡片模块在 js/cards.js，这里把内部接口借给它，别让它自己去摸 S。 */
+  window.__hpCardJump = function (ch, si, mode) {
+    ch = Number(ch); si = Number(si);
+    if (!isFinite(ch) || !isFinite(si) || si < 0) return;
+    if (TMR.on) stopTMR('去复习原文，定时播放已取消');
+    const cur = Number(el.chapterSelect.value);
+    if (cur !== ch) {
+      // 跨章：交给 loadChapter，一次性落位；朗读就只念这一句（single）
+      loadChapter(ch, { si: si, play: true, single: mode === 'say' });
+      return;
+    }
+    if (mode === 'say') { playSentence(si); return; }
+    pause();
+    goTo(si, { play: false });
+  };
+
   /* ==================== 启动 ==================== */
   bind();
   boot();
