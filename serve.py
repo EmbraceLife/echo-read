@@ -19,6 +19,7 @@ import re
 import sys
 import json
 import shutil
+import time
 import mimetypes
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -76,6 +77,8 @@ class Handler(SimpleHTTPRequestHandler):
     # ---------- GET 入口：有 Range 就走 206 ----------
     def do_GET(self):
         self._sent = None
+        if self.path.split("?")[0].rstrip("/") == "/api/srs":
+            return self._reply_json(200, self._read_srs())
         rng = self.headers.get("Range")
         path = self.translate_path(self.path)
         if rng and os.path.isfile(path):
@@ -135,6 +138,8 @@ class Handler(SimpleHTTPRequestHandler):
 
     # ---------- POST /api/notes：注释镜像到磁盘（只这一个写入口） ----------
     NOTES_PATH = os.path.join(ROOT, "data", "notes.json")
+    SRS_PATH = os.path.join(ROOT, "data", "srs.json")
+    SRS_PREV = os.path.join(ROOT, "data", "srs.prev.json")
     NOTES_PREV = os.path.join(ROOT, "data", "notes.prev.json")
     MAX_BODY = 16 * 1024 * 1024
 
@@ -146,9 +151,37 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_srs(self):
+        try:
+            with open(self.SRS_PATH, encoding="utf-8") as f:
+                doc = json.load(f)
+            if isinstance(doc, dict) and isinstance(doc.get("cards"), dict):
+                return doc
+        except Exception:
+            pass
+        return {"v": 1, "cards": {}, "updatedAt": None}
+
+    def _write_json(self, path, prev, doc):
+        d = os.path.dirname(path)
+        os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(doc, f, ensure_ascii=False, indent=2)
+            if os.path.isfile(path):
+                shutil.copyfile(path, prev)      # 留上一版
+            os.replace(tmp, path)                # 原子替换
+        except Exception as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise e
+
     def do_POST(self):
         self._sent = None
-        if self.path.split("?")[0].rstrip("/") != "/api/notes":
+        ep = self.path.split("?")[0].rstrip("/")
+        if ep not in ("/api/notes", "/api/srs"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
 
         try:
@@ -165,26 +198,22 @@ class Handler(SimpleHTTPRequestHandler):
             doc = json.loads(raw.decode("utf-8"))
         except Exception as e:
             return self._reply_json(400, {"ok": False, "error": "bad json: %s" % e})
-        if not isinstance(doc, dict) or not isinstance(doc.get("entries"), dict):
-            return self._reply_json(400, {"ok": False, "error": "need {entries:{}}"})
+        if ep == "/api/notes":
+            if not isinstance(doc, dict) or not isinstance(doc.get("entries"), dict):
+                return self._reply_json(400, {"ok": False, "error": "need {entries:{}}"})
+            path, prev, todo = self.NOTES_PATH, self.NOTES_PREV, ("entries", len(doc["entries"]))
+        else:
+            if not isinstance(doc, dict) or not isinstance(doc.get("cards"), dict):
+                return self._reply_json(400, {"ok": False, "error": "need {cards:{}}"})
+            doc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            path, prev, todo = self.SRS_PATH, self.SRS_PREV, ("cards", len(doc["cards"]))
 
-        d = os.path.dirname(self.NOTES_PATH)
-        os.makedirs(d, exist_ok=True)
-        tmp = self.NOTES_PATH + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(doc, f, ensure_ascii=False, indent=2)
-            if os.path.isfile(self.NOTES_PATH):
-                shutil.copyfile(self.NOTES_PATH, self.NOTES_PREV)   # 留上一版
-            os.replace(tmp, self.NOTES_PATH)                        # 原子替换
+            self._write_json(path, prev, doc)
         except Exception as e:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
             return self._reply_json(500, {"ok": False, "error": "write failed: %s" % e})
 
-        return self._reply_json(200, {"ok": True, "entries": len(doc["entries"])})
+        return self._reply_json(200, {"ok": True, todo[0]: todo[1]})
 
     # ---------- 日志：只报错误，正常请求不刷屏 ----------
     def log_message(self, fmt, *args):

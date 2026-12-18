@@ -40,8 +40,46 @@
 
   let ST = loadState();
 
-  function saveState() {
+  const LOCAL = /^(localhost|127\.0\.0\.1)(:|$)/.test(location.host);
+  let mirrorTimer = null;
+
+  function saveLocal() {
     try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {}
+  }
+
+  /* 本地跑的时候，进度同时写进 data/srs.json：浏览器清缓存也不会丢 */
+  function saveState() {
+    saveLocal();
+    if (!LOCAL) return;
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(function () {
+      fetch('/api/srs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(ST),
+      }).catch(function () {});
+    }, 400);
+  }
+
+  function hydrate() {
+    if (!LOCAL) return;
+    fetch('/api/srs', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.cards) return;
+        let changed = false;
+        Object.keys(d.cards).forEach(function (k) {
+          const disk = d.cards[k];
+          const mine = ST.cards[k];
+          // 两边都有：谁的复习次数多就听谁的（谁也不会把对方的进度吃掉）
+          if (!mine || (disk.reps || 0) > (mine.reps || 0)) { ST.cards[k] = disk; changed = true; }
+        });
+        if (d.day && d.day.date === today() && d.day.newN > (ST.day.newN || 0)) {
+          ST.day.newN = d.day.newN; changed = true;
+        }
+        if (changed) { saveLocal(); if (typeof syncChip === 'function') syncChip(); }
+      })
+      .catch(function () {});
   }
 
   /* ---------- 把笔记切成卡 ---------- */
@@ -181,6 +219,7 @@
   let idx = 0;
   let flipped = false;
   let open = false;
+  let resumed = false;          // 关过窗口但队列还没走完：点胶囊就是接着做
 
   function buildUi() {
     const wrap = document.createElement('div');
@@ -235,7 +274,14 @@
   function syncChip() {
     if (!el.chip) return;
     const n = counts(pool);
-    el.chip.querySelector('#cardN').textContent = n.total;
+    const left = Math.max(0, queue.length - idx);
+    if (resumed && left > 0) {
+      el.chip.innerHTML = '继续复习 <b id="cardN">' + left + '</b>';
+      el.chip.title = '刚才那轮还剩 ' + left + ' 张（点击接着做）';
+      el.chip.classList.remove('zero');
+      return;
+    }
+    el.chip.innerHTML = '待复习 <b id="cardN">' + n.total + '</b>';
     el.chip.title = '新卡 ' + n.nw + ' · 复习 ' + n.rev + '（点击开始）';
     el.chip.classList.toggle('zero', n.total === 0);
   }
@@ -303,12 +349,23 @@
   }
 
   function start() {
+    // 上一轮没走完（中途点了「回到原文」或关掉窗口）→ 原样接着做，不重排
+    const left = Math.max(0, queue.length - idx);
+    if (resumed && left > 0) {
+      resumed = false;
+      open = true;
+      el.wrap.classList.remove('hidden');
+      render();
+      return;
+    }
+    resumed = false;
     pool = buildPool();
     const due = dueReview(pool);
     const nw = newQueue(pool);
     queue = due.concat(nw);
     idx = 0;
     if (!queue.length) {
+      resumed = false;
       el.wrap.classList.remove('hidden');
       open = true;
       el.body.className = 'card-body';
@@ -333,7 +390,9 @@
   function close() {
     open = false;
     el.wrap.classList.add('hidden');
-    queue = []; idx = 0; flipped = false;
+    flipped = false;
+    resumed = idx < queue.length;      // 还没走完就记着，胶囊变成「继续复习 N」
+    if (!resumed) { queue = []; idx = 0; }
     syncChip();
   }
 
@@ -351,6 +410,7 @@
     buildUi();
     pool = buildPool();
     syncChip();
+    hydrate();                       // 有 data/srs.json 就把磁盘进度接上
     // 笔记改过（新增词条）就重算池子
     setInterval(function () {
       if (open) return;
