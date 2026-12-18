@@ -222,6 +222,11 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if "favicon" in msg:
             return
+        # 浏览器把连接晾在那儿超过 5 秒，http.server 自己会喊一句
+        # "Request timed out: TimeoutError('timed out')"，然后正常断开。
+        # 这是设计内的事，不是错误，别往终端上刷。
+        if "Request timed out" in msg or " 408 " in msg:
+            return
         sys.stderr.write("  ! " + msg + "\n")
 
 

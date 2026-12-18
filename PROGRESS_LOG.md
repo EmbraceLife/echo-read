@@ -143,3 +143,19 @@
 - 中途点「回到原文」或关窗不算放弃：队列留在内存里，顶栏胶囊变成 `继续复习 N`，点它就从原来那张接着做，不重排。
 
 代码在 `js/cards.js`（新文件，已加入 `sync_public.sh` 白名单），正文只借出两个接口：`window.__hpCardJump(ch, si, mode)`。
+
+---
+
+## 阶段 14 · 那几行 "Request timed out" 到底是什么
+
+终端里时不时冒出来的：
+
+```
+! Request timed out: TimeoutError('timed out')
+```
+
+既不是 git，也不是网络，更不是别的项目串台——它是 **`serve.py` 自己的日志**，被我那次把 stderr 噪音统一加 `!` 前缀的手法给"放大"了。
+
+来路：`serve.py` 里 `timeout = 5`（空闲连接晾 5 秒就断开，免得挂一堆线程）。浏览器 HTTP/1.1 会留着 keep-alive 连接不用，晾过 5 秒，Python 的 `http.server` 就调 `log_error("Request timed out: %r", e)`，于是打出这么一行。属于**设计内的正常断开**，一个字都没错。
+
+一次性解决：`log_message` 里把 `Request timed out` 和 `408` 直接吞掉。真正的 404 / 500 照旧会带着 `!` 报出来（已实测：`! code 404, message File not found`）。
