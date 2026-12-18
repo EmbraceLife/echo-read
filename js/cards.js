@@ -121,9 +121,9 @@
     const entries = (typeof HPStore !== 'undefined' && HPStore.list ? HPStore.list() : []) || [];
     entries.forEach(function (en) {
       const note = parseNote(en.note || '');
-      const def = pick(note, ['什么意思']);
-      const feel = pick(note, ['情感色彩']);
-      const usage = pick(note, ['这里的用法', '这里是什么用法']);
+      const def = pick(note, ['什么意思', '释义', '词义']);
+      const feel = pick(note, ['情感色彩', '情感', '语气']);
+      const usage = pick(note, ['这里的用法', '这里是什么用法', '用法']);
       const word = (en.display || en.key || '').trim();
       if (!word) return;
       const at = en.at || {};
