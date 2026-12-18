@@ -1154,7 +1154,7 @@
   }
 
   /* ==================== 悬停小窗 ==================== */
-  let tipShowTimer = null, tipHideTimer = null, tipOwner = null;
+  let tipShowTimer = null, tipHideTimer = null, tipDwellTimer = null, tipOwner = null, tipIn = false;
 
   function tipTargetOf(node) {
     if (!node || !node.closest) return null;
@@ -1166,6 +1166,7 @@
   }
 
   function showTip(sp, si, ti) {
+    clearTimeout(tipHideTimer);
     if (!el.sheet.classList.contains('hidden')) return;        // 正在开卡，别叠一个窗
     const info = keyForToken(si, ti);
     if (!info) return;
@@ -1197,14 +1198,19 @@
   function hideTip() {
     el.tip.classList.add('hidden');
     tipOwner = null;
+    tipIn = false;
     clearTimeout(tipShowTimer);
     clearTimeout(tipHideTimer);
+    clearTimeout(tipDwellTimer);
   }
 
-  /* 移出延迟：鼠标离开词以后给 0.5 秒，够你挪进小窗接着滚内容 */
+  /* 移出延迟：鼠标离开词以后最多留 1 秒；只有真的在小窗里停住（停够 0.3 秒）才留着让你读 */
+  const TIP_HIDE_MS = 1000;
+  const TIP_DWELL_MS = 300;
   function hideTipLater() {
     clearTimeout(tipHideTimer);
-    tipHideTimer = setTimeout(hideTip, 520);
+    if (tipIn) return;
+    tipHideTimer = setTimeout(hideTip, TIP_HIDE_MS);
   }
 
   function closeSheet() {
@@ -2055,8 +2061,8 @@
       if (e.pointerType && e.pointerType !== 'mouse') return;
       const t = tipTargetOf(e.target);
       if (!t) return;
-      clearTimeout(tipHideTimer);
-      if (tipOwner === t.sp) return;
+      if (tipOwner === t.sp) { clearTimeout(tipHideTimer); return; }
+      hideTipLater();                 // 换成没笔记的词，就照常按 1 秒收窗
       clearTimeout(tipShowTimer);
       tipShowTimer = setTimeout(function () { showTip(t.sp, t.si, t.ti); }, 220);
     });
@@ -2068,9 +2074,21 @@
       hideTipLater();
     });
 
-    // 鼠标跨进小窗 → 取消关闭；离开小窗 → 再等 0.5 秒
-    el.tip.addEventListener('pointerenter', function () { clearTimeout(tipHideTimer); });
-    el.tip.addEventListener('pointerleave', hideTipLater);
+    // 鼠标跨进小窗 → 停够 0.3 秒才算“要看”，划过去不算；离开小窗 → 1 秒后收
+    el.tip.addEventListener('pointerenter', function () {
+      clearTimeout(tipHideTimer);
+      clearTimeout(tipDwellTimer);
+      tipDwellTimer = setTimeout(function () { tipIn = true; }, TIP_DWELL_MS);
+    });
+    el.tip.addEventListener('pointerleave', function () { tipIn = false; clearTimeout(tipDwellTimer); hideTipLater(); });
+    // 鼠标离开正文：如果是朝小窗里走（小窗浮在正文上方，会顺带触发 leave），那就别关
+    el.stage.addEventListener('pointerleave', function (e) {
+      if (!el.tip.classList.contains('hidden')) {
+        const r = el.tip.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
+      }
+      hideTip();
+    });
     // 正文滚走 / 窗口变化就收窗；但「在小窗自己里面滚内容」不能算，
     // 不然滚轮一动窗就没了（capture 阶段收得到小窗内部的 scroll，必须排除）
     window.addEventListener('scroll', function (e) {
