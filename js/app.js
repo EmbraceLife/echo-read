@@ -70,6 +70,7 @@
     bookModeHint: document.getElementById('bookModeHint'),
     bookFilters: document.getElementById('bookFilters'),
     pbOnce: document.getElementById('pbOnce'),
+    pbCtx: document.getElementById('pbCtx'),
     pbLoop: document.getElementById('pbLoop'),
     pbEach: document.getElementById('pbEach'),
     pbInfo: document.getElementById('pbInfo'),
@@ -1550,7 +1551,7 @@
 
     const setPlayable = function (n, note) {
       el.pbInfo.textContent = note || (n ? ('可播 ' + n + ' 句') : '筛出来的词还没出现在书里');
-      [el.pbOnce, el.pbLoop, el.pbEach].forEach(function (b) { b.disabled = !n || !BOOK; });
+      [el.pbOnce, el.pbCtx, el.pbLoop, el.pbEach].forEach(function (b) { b.disabled = !n || !BOOK; });
     };
     if (!BOOK) setPlayable(0, '正在建全书索引…');
 
@@ -1864,8 +1865,32 @@
   function startPL(mode) {
     if (!BOOK) { toast('索引还没建好，等一秒再点'); return; }
     if (TMR.on) stopTMR(null, { quiet: true });
-    const list = plBuild();
+    let list = plBuild();
     if (!list.length) { toast('这个筛选下没有可播放的句子'); return; }
+
+    /* 「带上下文」：每个要复习的句子，扩成 [上句, 本句, 下句] 三句。
+       句子靠得近时窗口会重叠，重叠的只播一次（去重 + 按章、句号排序），
+       所以整串依旧是顺着往下走的单行道，不需要额外的“播到哪儿”状态。 */
+    if (mode === 'context') {
+      const seen = {};
+      const wide = [];
+      list.forEach(function (it, a) {
+        const segs = BOOK.chSegs[String(it.ch)] || [];
+        for (let d = -1; d <= 1; d++) {
+          const si = it.si + d;
+          if (si < 0 || si >= segs.length) continue;      // 章首没有上一句、章尾没有下一句
+          const k = it.ch + ':' + si;
+          if (seen[k]) continue;                          // 已经在前一组的窗口里了
+          seen[k] = 1;
+          wide.push({ ch: it.ch, si: si, display: d === 0 ? it.display : '', blk: a + 1 });
+        }
+      });
+      wide.sort(function (x, y) { return (x.ch - y.ch) || (x.si - y.si); });
+      PL.blocks = list.length;
+      list = wide;
+    } else {
+      PL.blocks = 0;
+    }
     PL.list = list;
     PL.i = 0;
     PL.mode = mode;
@@ -1879,6 +1904,7 @@
     plGoto(0);
     toast(mode === 'loop' ? '循环播放 ' + list.length + ' 句' :
           mode === 'each' ? '每句 ' + S.each + ' 遍 · 共 ' + list.length + ' 句' :
+          mode === 'context' ? '带上下文 · ' + PL.blocks + ' 组，共 ' + list.length + ' 句' :
           '播一遍 · 共 ' + list.length + ' 句');
   }
 
@@ -1918,6 +1944,11 @@
   function updatePlBar() {
     const it = PL.list[PL.i];
     if (!it) return;
+    if (PL.mode === 'context') {
+      el.plText.textContent = '复习播放（带上下文）· 第 ' + (it.blk || 1) + '/' + PL.blocks + ' 组 · 第 ' + it.ch + ' 章' +
+        (it.display ? ' · ' + it.display : '');
+      return;
+    }
     el.plText.textContent = '复习播放 · ' + (PL.i + 1) + '/' + PL.list.length +
       ' · 第 ' + it.ch + ' 章' + (it.display ? ' · ' + it.display : '') +
       (PL.mode === 'each' ? ' · 每句 ' + PL.eachN + ' 遍' : '') +
@@ -2041,6 +2072,7 @@
 
     // 三种播放：一遍 / 循环 / 每句 3 遍
     el.pbOnce.addEventListener('click', function () { startPL('once'); });
+    el.pbCtx.addEventListener('click', function () { startPL('context'); });
     el.pbLoop.addEventListener('click', function () { startPL('loop'); });
     el.pbEach.addEventListener('click', function () { startPL('each'); });
     el.plStop.addEventListener('click', function () { endPL('已停止复习播放'); });
