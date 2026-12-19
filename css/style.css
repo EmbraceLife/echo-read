@@ -454,3 +454,11 @@ html[data-dark="1"] .cg.g0{color:#FF8F7A; border-color:#6B3A32;}
 html[data-dark="1"] .cg.g1{color:#F0C070; border-color:#5E4A2A;}
 html[data-dark="1"] .cg.g2{color:#7FD8AF; border-color:#2F5A48;}
 html[data-dark="1"] .cg.g3{color:#63D3DA; border-color:#2C585C;}
+
+/* 顶栏挤的时候：胶囊别被压扁，重复的章节标题也别占位 */
+.chip{flex:0 0 auto;}
+@media (max-width:1600px){ #chapterTitle{display:none !important;} }
+@media (max-width:1500px){
+  .chip{padding:4px 8px; font-size:12px;}
+  #chapterSelect{max-width:22vw;}
+}

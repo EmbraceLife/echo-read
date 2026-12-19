@@ -1862,6 +1862,49 @@
     return list;
   }
 
+  /* 把「要复习的句子」扩成 [上句, 本句, 下句]：
+     章首没有上句、章尾没有下句就少播一头，不跨章借句子；
+     句子挨得近时窗口会重叠，重叠的只留一次，整串仍按 章号 → 句号 单向排列。 */
+  function expandContext(anchors) {
+    const seen = {};
+    const wide = [];
+    anchors.forEach(function (it, a) {
+      const segs = BOOK.chSegs[String(it.ch)] || [];
+      for (let d = -1; d <= 1; d++) {
+        const si = it.si + d;
+        if (si < 0 || si >= segs.length) continue;
+        const k = it.ch + ':' + si;
+        if (seen[k]) continue;
+        seen[k] = 1;
+        wide.push({ ch: it.ch, si: si, display: d === 0 ? (it.display || it.word || '') : '', blk: a + 1 });
+      }
+    });
+    wide.sort(function (x, y) { return (x.ch - y.ch) || (x.si - y.si); });
+    return wide;
+  }
+
+  /* 朗读复习：卡片那套队列，一句一句读，不看卡片。
+     跟「播一遍 context」共用同一个播放器，所以播放/暂停/停止/跳句全都照旧。 */
+  function startListen(items) {
+    if (!items || !items.length) { toast('今天没有要朗读的卡片'); return; }
+    ensureBook(function (bk) {
+      if (!bk) { toast('索引还没建好，等一秒再点'); return; }
+      if (TMR.on) stopTMR(null, { quiet: true });
+      const list = expandContext(items);
+      if (!list.length) { toast('这些卡片没有可播的句子'); return; }
+      PL.list = list;
+      PL.i = 0;
+      PL.mode = 'listen';
+      PL.blocks = items.length;
+      PL.running = true;
+      el.plBar.classList.remove('hidden');
+      plGoto(0);
+      toast('朗读复习 · ' + items.length + ' 组，共 ' + list.length + ' 句');
+    });
+  }
+
+  window.__hpListen = startListen;
+
   function startPL(mode) {
     if (!BOOK) { toast('索引还没建好，等一秒再点'); return; }
     if (TMR.on) stopTMR(null, { quiet: true });
@@ -1872,22 +1915,8 @@
        句子靠得近时窗口会重叠，重叠的只播一次（去重 + 按章、句号排序），
        所以整串依旧是顺着往下走的单行道，不需要额外的“播到哪儿”状态。 */
     if (mode === 'context') {
-      const seen = {};
-      const wide = [];
-      list.forEach(function (it, a) {
-        const segs = BOOK.chSegs[String(it.ch)] || [];
-        for (let d = -1; d <= 1; d++) {
-          const si = it.si + d;
-          if (si < 0 || si >= segs.length) continue;      // 章首没有上一句、章尾没有下一句
-          const k = it.ch + ':' + si;
-          if (seen[k]) continue;                          // 已经在前一组的窗口里了
-          seen[k] = 1;
-          wide.push({ ch: it.ch, si: si, display: d === 0 ? it.display : '', blk: a + 1 });
-        }
-      });
-      wide.sort(function (x, y) { return (x.ch - y.ch) || (x.si - y.si); });
       PL.blocks = list.length;
-      list = wide;
+      list = expandContext(list);
     } else {
       PL.blocks = 0;
     }
@@ -1944,6 +1973,11 @@
   function updatePlBar() {
     const it = PL.list[PL.i];
     if (!it) return;
+    if (PL.mode === 'listen') {
+      el.plText.textContent = '朗读复习 · 第 ' + (it.blk || 1) + '/' + PL.blocks + ' 组 · 第 ' + it.ch + ' 章' +
+        (it.display ? ' · ' + it.display : '');
+      return;
+    }
     if (PL.mode === 'context') {
       el.plText.textContent = '复习播放（带上下文）· 第 ' + (it.blk || 1) + '/' + PL.blocks + ' 组 · 第 ' + it.ch + ' 章' +
         (it.display ? ' · ' + it.display : '');

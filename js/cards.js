@@ -206,6 +206,17 @@
     return out;
   }
 
+  /* 今天的卡（到期复习 + 今天的新卡），给「朗读复习」用。
+     只读不写：不占每日新卡额度，也不改任何进度。 */
+  function todayCards() {
+    const p = buildPool();
+    return dueReview(p).concat(newQueue(p)).map(function (c) {
+      return { id: c.id, ch: c.ch, si: c.si, word: c.word, kind: c.kind };
+    });
+  }
+
+  window.HPCards = { todayCards: todayCards };
+
   function counts(pool) {
     const rev = dueReview(pool).length;
     const nw = newQueue(pool).length;
@@ -266,6 +277,21 @@
     if (left) left.appendChild(chip);
     el.chip = chip;
     chip.addEventListener('click', start);
+
+    // 朗读复习：不看卡片，直接把今天每张卡对应的句子（带上句、下句）读出来
+    const lchip = document.createElement('button');
+    lchip.id = 'listenBtn';
+    lchip.className = 'chip card-chip';
+    lchip.textContent = '🔊 朗读复习';
+    lchip.title = '不听讲解、只磨耳朵：把今天每张卡的那句话连同上句、下句播一遍';
+    if (left) left.appendChild(lchip);
+    el.listen = lchip;
+    lchip.addEventListener('click', function () {
+      if (typeof window.__hpListen !== 'function') return;
+      const list = todayCards();
+      if (!list.length) { window.__hpListen([]); return; }
+      window.__hpListen(list);
+    });
 
     // 卡片模式下把按键接管过来，别让正文的快捷键插手
     window.addEventListener('keydown', onKey, true);
