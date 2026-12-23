@@ -8,12 +8,16 @@ const HPStore = (function () {
   /* 只有本地 serve.py 才做磁盘镜像；GitHub Pages 这类纯静态托管没有写入口 */
   const LOCAL_SERVER = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(location.host);
 
-  const K_NOTES = 'hp-notes-v1';
+  const K_NOTES = 'hp-notes-v1:';   // 后面拼当前书 / 课的 id，各套内容的注释互不串
   const K_BACKUP = 'hp-notes-backup-v1';
   const K_SET = 'hp-settings-v1';
-  const K_POS = 'hp-pos-v1';
+  const K_POS = 'hp-pos-v1:';
 
   const DEFAULTS = { lead: 0.5, win: 4, font: 1, dark: false, rate: 0.9, rates: [0.75, 0.9, 1, 1.15] };
+
+  /* 当前正在看哪一套内容（bookId 形如 hp/book1）；注释、进度都按它分桶 */
+  let bookId = '';
+  let notesPath = 'data/notes.json';
 
   let notes = null;
   let saveTimer = null;
@@ -26,9 +30,11 @@ const HPStore = (function () {
 
   function nowISO() { return new Date().toISOString(); }
 
+  function notesKey() { return K_NOTES + bookId; }
+
   function loadNotes() {
     try {
-      const raw = localStorage.getItem(K_NOTES);
+      const raw = localStorage.getItem(notesKey());
       if (!raw) return { v: 1, updatedAt: nowISO(), entries: {} };
       const d = JSON.parse(raw);
       if (!d || !d.entries) throw new Error('bad');
@@ -46,7 +52,7 @@ const HPStore = (function () {
   /* 只写浏览器（从磁盘读回时用，避免又弹回服务器） */
   function writeLocalOnly() {
     notes.updatedAt = nowISO();
-    try { localStorage.setItem(K_NOTES, JSON.stringify(notes)); } catch (e) { console.warn(e); }
+    try { localStorage.setItem(notesKey(), JSON.stringify(notes)); } catch (e) { console.warn(e); }
     saveTimer = null;
   }
 
@@ -60,7 +66,7 @@ const HPStore = (function () {
     saveTimer = setTimeout(write, 300);   // 防抖：不要每敲一个字就落盘
   }
 
-  /* ---------------- 镜像到磁盘：POST /api/notes → data/notes.json ----------------
+  /* ---------------- 镜像到磁盘：POST /api/notes?book= → data/<来源>/<书>/notes.json ----------------
      浏览器仍是主存（快、离线也能用），磁盘那份只是副本，给备份 / git / 换浏览器用。 */
   function docText() {
     const d = get();
@@ -72,10 +78,11 @@ const HPStore = (function () {
     if (!LOCAL_SERVER) { syncState = 'local'; return; }
     const text = docText();
 
+    const url = '/api/notes?book=' + encodeURIComponent(bookId);
     if (beacon && navigator.sendBeacon) {
       // 关页面 / 切后台时 fetch 可能来不及发完，交给浏览器保证送达
       try {
-        navigator.sendBeacon('/api/notes', new Blob([text], { type: 'application/json' }));
+        navigator.sendBeacon(url, new Blob([text], { type: 'application/json' }));
         return;
       } catch (e) { /* 退回到普通 fetch */ }
     }
@@ -83,7 +90,7 @@ const HPStore = (function () {
     if (syncing) { pendingPush = text; return; }   // 一次只发一个，不排长队
     syncing = true;
     syncState = 'sending';
-    fetch('/api/notes', {
+    fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: text
@@ -99,7 +106,7 @@ const HPStore = (function () {
       })
       .catch(function (e) {
         syncState = 'failed';
-        console.warn('注释没镜像进 data/notes.json（本地服务开着吗？）', e);
+        console.warn('注释没镜像进这套内容的 notes.json（本地服务开着吗？）', e);
       })
       .then(function () {
         syncing = false;
@@ -114,7 +121,7 @@ const HPStore = (function () {
   /* ---------------- 启动时读回磁盘那份（文件更新就用文件） ---------------- */
   function hydrate(cb) {
     if (!LOCAL_SERVER) { if (cb) cb(); return; }
-    fetch('data/notes.json?ts=' + Date.now(), { cache: 'no-store' })
+    fetch(notesPath + '?ts=' + Date.now(), { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (doc) {
         if (!doc || !doc.entries || !Object.keys(doc.entries).length) { if (cb) cb(); return; }
@@ -124,7 +131,7 @@ const HPStore = (function () {
         const fileT = doc.updatedAt ? new Date(doc.updatedAt).getTime() : 0;
         // 浏览器里空的，或者文件更新（换浏览器 / 清过缓存）→ 以文件为准
         if (localEmpty || fileT > localT) {
-          try { localStorage.setItem(K_BACKUP, localStorage.getItem(K_NOTES) || ''); } catch (e) {}
+          try { localStorage.setItem(K_BACKUP, localStorage.getItem(notesKey()) || ''); } catch (e) {}
           notes = { v: doc.v || 1, updatedAt: doc.updatedAt || nowISO(), entries: doc.entries };
           suppressMirror = true;
           writeLocalOnly();
@@ -133,7 +140,7 @@ const HPStore = (function () {
         if (cb) cb();
       })
       .catch(function (e) {
-        if (e) console.warn('data/notes.json 没读到，用浏览器里那份', e);
+        if (e) console.warn('这套内容的 notes.json 没读到，用浏览器里那份', e);
         if (cb) cb();
       });
   }
@@ -251,7 +258,7 @@ const HPStore = (function () {
     if (!incoming || typeof incoming !== 'object' || !incoming.entries) {
       throw new Error('文件格式不对，缺少 entries 字段');
     }
-    try { localStorage.setItem(K_BACKUP, localStorage.getItem(K_NOTES) || ''); } catch (e) {}
+    try { localStorage.setItem(K_BACKUP, localStorage.getItem(notesKey()) || ''); } catch (e) {}
 
     const d = get();
     let added = 0, updated = 0, skipped = 0;
@@ -271,7 +278,7 @@ const HPStore = (function () {
   }
 
   function clearAll() {
-    try { localStorage.setItem(K_BACKUP, localStorage.getItem(K_NOTES) || ''); } catch (e) {}
+    try { localStorage.setItem(K_BACKUP, localStorage.getItem(notesKey()) || ''); } catch (e) {}
     notes = { v: 1, updatedAt: nowISO(), entries: {} };
     persist(true);
   }
@@ -287,15 +294,25 @@ const HPStore = (function () {
     try { localStorage.setItem(K_SET, JSON.stringify(s)); } catch (e) {}
   }
 
+  /* ---------------- 切换到另一套内容：注释缓存、磁盘路径、分桶键一起换 ---------------- */
+  function setContext(id, np) {
+    bookId = id || '';
+    notesPath = np || 'data/notes.json';
+    notes = null;                 // 强制下一次读本地这本的注释
+  }
+
   /* ---------------- 播放位置 ---------------- */
   function positions() {
-    try { return JSON.parse(localStorage.getItem(K_POS) || '{}'); } catch (e) { return {}; }
+    try { return JSON.parse(localStorage.getItem(K_POS + bookId) || '{}'); } catch (e) { return {}; }
+  }
+  function savePositions(p) {
+    try { localStorage.setItem(K_POS + bookId, JSON.stringify(p)); } catch (e) {}
   }
   function getPos(ch) { return positions()[ch] || null; }
   function setPos(ch, t) {
     const p = positions();
     p[ch] = Math.round(t * 10) / 10;
-    try { localStorage.setItem(K_POS, JSON.stringify(p)); } catch (e) {}
+    savePositions(p);
   }
 
   /* 防抖窗口里用户关页面、切后台，可能丢最后几个字 —— 这里补一刀 */
@@ -320,6 +337,7 @@ const HPStore = (function () {
     exportBlob: exportBlob, importText: importText, clearAll: clearAll,
     settings: settings, saveSettings: saveSettings,
     getPos: getPos, setPos: setPos,
+    setContext: setContext,
     hydrate: hydrate, pushMirror: pushMirror,
     syncInfo: function () { return { state: syncState, at: lastSyncAt, count: lastSyncCount }; },
     flush: function () { if (notes) persist(true); }

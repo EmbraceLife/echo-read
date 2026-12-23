@@ -1,7 +1,8 @@
 {
- "book": "ALICE-DEMO",
+ "book": "sample/alice-01",
  "title": "Alice's Adventures in Wonderland (public-domain sample)",
  "leadMs": 500,
+ "corrections": "data/sample/corrections.json",
  "chapters": [
   {
    "chapter": 1,

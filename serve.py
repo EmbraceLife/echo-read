@@ -21,6 +21,7 @@ import json
 import shutil
 import time
 import mimetypes
+from urllib.parse import urlparse, parse_qs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 mimetypes.add_type("audio/mpeg", ".mp3")
@@ -77,8 +78,13 @@ class Handler(SimpleHTTPRequestHandler):
     # ---------- GET 入口：有 Range 就走 206 ----------
     def do_GET(self):
         self._sent = None
-        if self.path.split("?")[0].rstrip("/") == "/api/srs":
-            return self._reply_json(200, self._read_srs())
+        parsed = urlparse(self.path)
+        if parsed.path.rstrip("/") == "/api/srs":
+            book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
+            if not book:
+                return self._reply_json(400, {"ok": False, "error": "bad book"})
+            srs_path, _ = self._book_path("srs", book)
+            return self._reply_json(200, self._read_doc(srs_path, "cards"))
         rng = self.headers.get("Range")
         path = self.translate_path(self.path)
         if rng and os.path.isfile(path):
@@ -136,12 +142,21 @@ class Handler(SimpleHTTPRequestHandler):
         except (ConnectionResetError, BrokenPipeError, TimeoutError):
             self.close_connection = True
 
-    # ---------- POST /api/notes：注释镜像到磁盘（只这一个写入口） ----------
-    NOTES_PATH = os.path.join(ROOT, "data", "notes.json")
-    SRS_PATH = os.path.join(ROOT, "data", "srs.json")
-    SRS_PREV = os.path.join(ROOT, "data", "srs.prev.json")
-    NOTES_PREV = os.path.join(ROOT, "data", "notes.prev.json")
+    # ---------- 注释 / 进度按「书 / 课」分桶：data/<source>/<book>/notes.json ----------
     MAX_BODY = 16 * 1024 * 1024
+    BOOK_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)?$")
+
+    def _safe_book(self, raw):
+        """bookId 形如 hp/book1；只放行小写字母数字和连字符，挡住 ../ 穿越。"""
+        raw = (raw or "").strip()
+        if not raw or ".." in raw or not self.BOOK_RE.match(raw):
+            return None
+        return raw
+
+    def _book_path(self, kind, book):
+        """kind: notes / srs → (当前文件, 上一版备份文件)，都落在 data/<book>/ 下。"""
+        d = os.path.join(ROOT, "data", *book.split("/"))
+        return os.path.join(d, kind + ".json"), os.path.join(d, kind + ".prev.json")
 
     def _reply_json(self, status, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -151,15 +166,15 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_srs(self):
+    def _read_doc(self, path, key):
         try:
-            with open(self.SRS_PATH, encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 doc = json.load(f)
-            if isinstance(doc, dict) and isinstance(doc.get("cards"), dict):
+            if isinstance(doc, dict) and isinstance(doc.get(key), dict):
                 return doc
         except Exception:
             pass
-        return {"v": 1, "cards": {}, "updatedAt": None}
+        return {"v": 1, key: {}, "updatedAt": None} if key == "cards" else {"v": 1, "updatedAt": None, "entries": {}}
 
     def _write_json(self, path, prev, doc):
         d = os.path.dirname(path)
@@ -180,9 +195,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         self._sent = None
-        ep = self.path.split("?")[0].rstrip("/")
+        parsed = urlparse(self.path)
+        ep = parsed.path.rstrip("/")
         if ep not in ("/api/notes", "/api/srs"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
+
+        book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
+        if not book:
+            return self._reply_json(400, {"ok": False, "error": "bad book"})
 
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -198,16 +218,19 @@ class Handler(SimpleHTTPRequestHandler):
             doc = json.loads(raw.decode("utf-8"))
         except Exception as e:
             return self._reply_json(400, {"ok": False, "error": "bad json: %s" % e})
-        if ep == "/api/notes":
+
+        kind = "notes" if ep == "/api/notes" else "srs"
+        if kind == "notes":
             if not isinstance(doc, dict) or not isinstance(doc.get("entries"), dict):
                 return self._reply_json(400, {"ok": False, "error": "need {entries:{}}"})
-            path, prev, todo = self.NOTES_PATH, self.NOTES_PREV, ("entries", len(doc["entries"]))
+            todo = ("entries", len(doc["entries"]))
         else:
             if not isinstance(doc, dict) or not isinstance(doc.get("cards"), dict):
                 return self._reply_json(400, {"ok": False, "error": "need {cards:{}}"})
             doc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-            path, prev, todo = self.SRS_PATH, self.SRS_PREV, ("cards", len(doc["cards"]))
+            todo = ("cards", len(doc["cards"]))
 
+        path, prev = self._book_path(kind, book)
         try:
             self._write_json(path, prev, doc)
         except Exception as e:

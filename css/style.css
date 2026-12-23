@@ -44,13 +44,18 @@ body{
 
 #top{
   flex:0 0 auto; display:flex; align-items:center; justify-content:space-between;
+  flex-wrap:wrap; row-gap:6px;
   gap:10px; padding:10px 14px 6px; border-bottom:1px solid var(--line);
 }
-.top-left,.top-right{display:flex; align-items:center; gap:8px; min-width:0;}
-#chapterSelect{
-  font:inherit; font-size:13px; color:var(--fg); background:transparent;
-  border:1px solid var(--line); border-radius:8px; padding:4px 6px; max-width:28vw;
+.top-left,.top-right{display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;}
+.brand{font-weight:700; letter-spacing:.02em; font-size:13px; white-space:nowrap; color:var(--fg);}
+#sourceSelect,#bookSelect,#chapterSelect{
+  font:inherit; font-size:12.5px; color:var(--fg); background:transparent;
+  border:1px solid var(--line); border-radius:8px; padding:4px 6px;
 }
+#sourceSelect{max-width:14vw;}
+#bookSelect{max-width:18vw;}
+#chapterSelect{max-width:20vw;}
 /* 顶栏挤不下时，先把重复的章节标题省掉（左边下拉里已经有） */
 @media (max-width:1500px){ #chapterTitle{display:none;} }
 #chapterTitle{
@@ -460,5 +465,11 @@ html[data-dark="1"] .cg.g3{color:#63D3DA; border-color:#2C585C;}
 @media (max-width:1600px){ #chapterTitle{display:none !important;} }
 @media (max-width:1500px){
   .chip{padding:4px 8px; font-size:12px;}
-  #chapterSelect{max-width:22vw;}
+  #sourceSelect{max-width:12vw;}
+  #bookSelect{max-width:16vw;}
+  #chapterSelect{max-width:18vw;}
+}
+/* 更窄时：基准线 / 前锋线两个标记按钮先让位（Ctrl+点句子仍能呼出它们） */
+@media (max-width:1300px){
+  #baseBtn,#frontBtn{display:none;}
 }

@@ -11,19 +11,21 @@
     1) 列表：[{"text": "...", "timestamp": "00:11.340-00:11.820"}, ...]
     2) objects 输出：{"segments": [{"start": 11.34, "end": 11.82, "text": "..."}, ...]}
 
-输出：
-    data/<book>/chNN.sentences.json   —— {"meta": {...}, "segments": [{id,start,end,text,src}]}
-    data/index.json                   —— 章节登记表（不存在就新建，存在就更新这一章）
+输出（三级目录：来源 / 书或课 / 章）：
+    data/<source>/<book>/chNN.sentences.json  —— {"meta": {...}, "segments": [...]}
+    data/<source>/<book>/index.json          —— 这套内容的章节登记表
 
-用法：
-    python3 tools/build_data.py --raw data/raw/book1/chapter1.json \
-        --book book1 --ch 1 --audio audio/book1/ch01.mp3 --title "Chapter 1"
+用法（--book 传「来源/书」两段，如 hp/book1）：
+    python3 tools/build_data.py --raw data/hp/book1/raw/chapter1.json \
+        --book hp/book1 --ch 1 --index data/hp/book1/index.json \
+        --audio audio/hp/book1/ch01.mp3 --title "Chapter 1"
 
     # 一次给一整本书（文件名按 chapterN.json 排）：
-    python3 tools/build_data.py --raw-dir data/raw/book1 --book book1 --audio-dir audio/book1
+    python3 tools/build_data.py --raw-dir data/hp/book1/raw --book hp/book1 \
+        --index data/hp/book1/index.json --audio-dir audio/hp/book1
 
     # 只想要句子文件、不动 index.json：
-    python3 tools/build_data.py --raw ... --book book1 --ch 1 --no-index
+    python3 tools/build_data.py --raw ... --book hp/book1 --ch 1 --no-index
 """
 import argparse
 import json
@@ -210,6 +212,7 @@ def upsert_index(index_path, entry, book_id, book_title, lead_ms):
     chapters = [c for c in idx["chapters"] if c.get("chapter") != entry["chapter"]]
     chapters.append(entry)
     idx["chapters"] = sorted(chapters, key=lambda c: c["chapter"])
+    os.makedirs(os.path.dirname(index_path) or ".", exist_ok=True)
     with open(index_path, "w", encoding="utf-8") as f:
         json.dump(idx, f, ensure_ascii=False, indent=1)
     return idx
@@ -250,12 +253,12 @@ def main():
     ap = argparse.ArgumentParser(description="转写 → 句子文件 + index.json")
     ap.add_argument("--raw", help="一章的转写 JSON")
     ap.add_argument("--raw-dir", help="一整本书的转写目录（chapter1.json, chapter2.json, ...）")
-    ap.add_argument("--book", required=True, help="书目录名，如 book1")
+    ap.add_argument("--book", required=True, help="来源/书目录，两段，如 hp/book1")
     ap.add_argument("--ch", type=int, help="章号（单文件模式必填）")
     ap.add_argument("--title", default="", help="章节标题")
-    ap.add_argument("--audio", default="", help="这一章的 mp3 相对路径，如 audio/book1/ch01.mp3")
+    ap.add_argument("--audio", default="", help="这一章的 mp3 相对路径，如 audio/hp/book1/ch01.mp3")
     ap.add_argument("--audio-dir", default="", help="整本书模式下的音频目录，按 chNN.mp3 命名")
-    ap.add_argument("--index", default="data/index.json", help="索引文件路径")
+    ap.add_argument("--index", default="", help="这套内容的 index.json 路径（--no-index 时可省）")
     ap.add_argument("--no-index", action="store_true", help="只写句子文件，不动 index.json")
     ap.add_argument("--lead-ms", type=int, default=500, help="文字领先声音的毫秒数，默认 500")
     ap.add_argument("--gap", type=float, default=1.5, help="静默超过几秒才强行断句，默认 1.5")
@@ -266,6 +269,8 @@ def main():
         sys.exit("需要 --raw 或 --raw-dir")
     if args.raw and not args.ch:
         sys.exit("给了 --raw 就得给 --ch")
+    if not args.no_index and not args.index:
+        sys.exit("写 index 需要 --index data/<source>/<book>/index.json（或加 --no-index）")
 
     source = "raw transcript → sentences rebuilt by tools/build_data.py"
 

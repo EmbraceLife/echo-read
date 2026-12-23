@@ -6,6 +6,8 @@
 
   const el = {
     stage: document.getElementById('stage'),
+    sourceSelect: document.getElementById('sourceSelect'),
+    bookSelect: document.getElementById('bookSelect'),
     chapterSelect: document.getElementById('chapterSelect'),
     chapterTitle: document.getElementById('chapterTitle'),
     timecode: document.getElementById('timecode'),
@@ -93,7 +95,10 @@
   audio.preload = 'auto';
 
   const S = {
-    index: null,          // data/index.json
+    sources: null,        // data/sources.json：来源 → 书/课 → 章 的注册表
+    source: null,         // 当前来源 id（hp / jeremy / karpathy）
+    book: null,           // 当前书 / 课 id（hp/book1）
+    index: null,          // 当前这套内容的 index.json（章节清单）
     ch: null,             // 当前章数据
     chapIndex: null,      // 匹配结果
     hi: 0,                // 当前句
@@ -177,7 +182,7 @@
   const PL = { list: [], i: 0, mode: 'once', eachLeft: 0, running: false, tag: '' };
 
   /* ==================== 听错词校正表 ====================
-     data/corrections.json 是唯一真相：raw transcript 一个字不动，只在这里
+     这套内容的 corrections.json 是唯一真相：raw transcript 一个字不动，只在这里
      登记 from → to。打开某一章时先套表、再分词，所以正文、悬停小窗、
      搜索和全书索引看到的都是修正后的写法；句子编号与时间轴不受影响。 */
   const CORR = { items: [], byCh: Object.create(null), ready: false };
@@ -203,7 +208,8 @@
   }
 
   function loadCorrections(cb) {
-    fetch('data/corrections.json', { cache: 'no-cache' })
+    const corrPath = (S.index && S.index.corrections) || ('data/' + S.book + '/corrections.json');
+    fetch(corrPath, { cache: 'no-cache' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (doc) {
         const items = ((doc && doc.items) || []).filter(function (it) {
@@ -314,28 +320,86 @@
     el.setDark.checked = !!st.dark;
     audio.playbackRate = S.rate;
 
-    // 顺序：校正表 → 注释（可能从 data/notes.json 读回）→ 注释搬家 → 正文
-    loadCorrections(function () {
-      HPStore.hydrate(function () {
-        corrAliasMigrate();
-        loadIndex();
-      });
-    });
+    // 先读注册表（来源 → 书/课 → 章），选好这套内容后再接校正表、注释、正文
+    loadSources();
   }
 
-  function loadIndex() {
-    fetch('data/index.json', { cache: 'no-cache' })
+  /* ==================== 三级选择：来源 → 书 / 课 → 章 ==================== */
+  function loadSources() {
+    fetch('data/sources.json', { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
-      .then(function (idx) {
-        S.index = idx;
-        if (idx.leadMs) S.lead = S.lead; // index 里的只作默认
-        buildChapterSelect();
-        const lastCh = parseInt(localStorage.getItem('hp-last-ch') || '1', 10) || 1;
-        loadChapter(pendingChapter || lastCh);
+      .then(function (doc) {
+        S.sources = (doc && doc.sources) || [];
+        if (!S.sources.length) { el.stage.innerHTML = '<p class="dim">注册表 data/sources.json 是空的。</p>'; return; }
+        buildSourceSelect();
+        const last = localStorage.getItem('hp-last-src') || S.sources[0].id;
+        selectSource(last);
       })
       .catch(function (e) {
         console.error(e);
         el.stage.innerHTML = '<p class="dim">数据没加载出来。请用 start.sh 启动本地服务后访问，不要直接双击 index.html。</p>';
+      });
+  }
+
+  function buildSourceSelect() {
+    el.sourceSelect.innerHTML = '';
+    S.sources.forEach(function (s) {
+      const o = document.createElement('option');
+      o.value = s.id; o.textContent = s.title;
+      el.sourceSelect.appendChild(o);
+    });
+  }
+
+  function selectSource(id, opts) {
+    const src = S.sources.find(function (x) { return x.id === id; }) || S.sources[0];
+    S.source = src.id;
+    el.sourceSelect.value = src.id;
+    localStorage.setItem('hp-last-src', src.id);
+    buildBookSelect(src);
+    const lastBook = localStorage.getItem('hp-last-book:' + src.id);
+    const book = src.books.find(function (b) { return b.id === lastBook; }) || src.books[0];
+    selectBook(book.id, opts);
+  }
+
+  function buildBookSelect(src) {
+    el.bookSelect.innerHTML = '';
+    src.books.forEach(function (b) {
+      const o = document.createElement('option');
+      o.value = b.id; o.textContent = b.title;
+      el.bookSelect.appendChild(o);
+    });
+  }
+
+  function selectBook(bookId, opts) {
+    const src = S.sources.find(function (x) { return x.id === S.source; }) || S.sources[0];
+    const book = src.books.find(function (b) { return b.id === bookId; }) || src.books[0];
+    S.book = book.id;
+    el.bookSelect.value = book.id;
+    localStorage.setItem('hp-last-book:' + src.id, book.id);
+
+    /* 换一套内容：清掉全书索引缓存和复习播放队列；注释、卡片进度按这本书重新接 */
+    BOOK = null;
+    PL.list = []; PL.i = 0; PL.running = false;
+    el.plBar.classList.add('hidden');
+    HPStore.setContext(book.id, 'data/' + book.id + '/notes.json');
+    if (window.HPCards) window.HPCards.setContext(book.id);
+
+    fetch(book.index, { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (idx) {
+        S.index = idx;
+        buildChapterSelect();
+        loadCorrections(function () {
+          HPStore.hydrate(function () {
+            corrAliasMigrate();
+            const lastCh = parseInt(localStorage.getItem('hp-last-ch:' + book.id) || '1', 10) || 1;
+            loadChapter((opts && opts.chapter != null) ? opts.chapter : lastCh);
+          });
+        });
+      })
+      .catch(function (e) {
+        console.error(e);
+        el.stage.innerHTML = '<p class="dim">这套内容的章节清单读不出来：' + book.index + '</p>';
       });
   }
 
@@ -356,7 +420,7 @@
     const meta = S.index.chapters.find(function (c) { return c.chapter === n; });
     if (!meta) return;
     pendingChapter = n;
-    localStorage.setItem('hp-last-ch', String(n));
+    localStorage.setItem('hp-last-ch:' + S.book, String(n));
     el.chapterSelect.value = String(n);
     el.chapterTitle.textContent = meta.title;
     el.stage.innerHTML = '<p class="dim">载入中…</p>';
@@ -2062,6 +2126,16 @@
     });
 
     el.rateInputs.addEventListener('change', onRateChange);
+
+    el.sourceSelect.addEventListener('change', function () {
+      pause();
+      selectSource(el.sourceSelect.value);
+    });
+
+    el.bookSelect.addEventListener('change', function () {
+      pause();
+      selectBook(el.bookSelect.value);
+    });
 
     el.chapterSelect.addEventListener('change', function () {
       pause();

@@ -42,29 +42,40 @@ bash start.sh            # 默认 http://localhost:8793
 | 高亮颜色 | 顶栏一个下拉，七种亮色（黄 / 橙 / 粉 / 绿 / 蓝 / 紫 / 珊瑚）挑一种给当前句上色，字也跟着换成这一色的对头色（黄配靛蓝、蓝配橙红），底和字永远拉得开；旁边的「轮换」点亮后，每读一句换一种，七色循环 |
 | 卡片复习 | 复习台里的笔记自动拆成 Anki 式卡片（认词卡 + 原句挖空卡），顶栏胶囊显示今天有多少张；空格翻面，`1`–`4` 打分（忘记 / 有点难 / 还行 / 很熟），按 10 分钟 → 1 天 → 3 天 → 8 天 → 20 天的阶梯往回送，每天最多 10 张新卡 |
 | 朗读复习 | 顶栏「🔊 朗读复习」不看卡片，直接把今天每张卡所在句子连同上句、下句读出来（原声 mp3，不靠 TTS）；只读不写，进度和额度不受影响 |
-| 自动镜像 | 注释既存在浏览器里，也同步写到 `data/notes.json`，随时能备份、能搬走 |
+| 自动镜像 | 注释既存在浏览器里，也同步写到这套内容的 `data/<来源>/<书>/notes.json`，随时能备份、能搬走 |
 
 ![复习台](docs/review.png)
 
 顶栏右侧有 `关于` 按钮和一个 GitHub 图标：前者开作者自我介绍页（`about.html`），后者直接跳这个仓库。
 
-## 换成你自己的有声书
+## 换成你自己的内容
 
-样例只是让你先跑起来。换成你自己的书，是四步：
+页面顶部是三级下拉：**来源 → 书 / 课 → 章**。样例只是让你先跑起来，加自己的内容分五步：
 
-### 1. 放音频
+### 1. 在注册表里登记
+
+打开 `data/sources.json`，一套内容（一个来源、一本书或一节课）在 `books` 里占一条：
+
+```json
+{ "id": "sample/alice-01", "title": "Alice · 第一章（公版样例）",
+  "index": "data/sample/index.json" }
+```
+
+`id` 是两段：`来源/书`，只能用小写字母、数字、连字符。同一个来源有多本书，就往下再加几条。
+
+### 2. 放音频
 
 ```
-audio/<书名>/ch01.mp3
-audio/<书名>/ch02.mp3
+audio/<来源>/<书>/ch01.mp3
+audio/<来源>/<书>/ch02.mp3
 ...
 ```
 
-一章一个 mp3，按 `chNN.mp3` 两位数字命名。放好就行，时长不用手填，脚本会用 `ffmpeg`/`ffprobe` 探。
+一章一个 mp3，按 `chNN.mp3` 两位数字命名。放好就行，时长不用手填，脚本会探。
 
-### 2. 放转写
+### 3. 放转写
 
-先用 Whisper 这类工具把每一章转成带时间戳的 JSON，丢进 `data/raw/<书名>/chapter1.json`：
+先用 Whisper 这类工具把每一章转成带时间戳的 JSON，丢进 `data/<来源>/<书>/raw/chapter1.json`：
 
 ```bash
 whisper ch01.mp3 --model small --language en --output_format json
@@ -72,27 +83,27 @@ whisper ch01.mp3 --model small --language en --output_format json
 
 转写出来的东西是**碎片**——它按停顿切，一句话常被切成三四块（`Mr.` / `and Mrs.` / 剩下半句）。这一步不用管，下一个脚本会把碎片粘回整句。
 
-### 3. 生成句子文件和索引
+### 4. 生成句子文件和索引
 
 ```bash
 python3 tools/build_data.py \
-  --raw data/raw/book1/chapter1.json \
-  --book book1 --ch 1 \
-  --audio audio/book1/ch01.mp3 \
-  --title "Chapter 1"
+  --raw data/hp/book1/raw/chapter1.json \
+  --book hp/book1 --ch 1 --index data/hp/book1/index.json \
+  --audio audio/hp/book1/ch01.mp3 --title "Chapter 1"
 ```
 
-它会写 `data/book1/ch01.sentences.json`，并把这一章登记进 `data/index.json`。一整本书可以一次跑：
+它会写 `data/hp/book1/ch01.sentences.json`，并把这一章登记进这套的 `index.json`。一整本书可以一次跑：
 
 ```bash
-python3 tools/build_data.py --raw-dir data/raw/book1 --book book1 --audio-dir audio/book1
+python3 tools/build_data.py --raw-dir data/hp/book1/raw --book hp/book1 \
+  --index data/hp/book1/index.json --audio-dir audio/hp/book1
 ```
 
 粘句子的规则、`--gap` 怎么调，见 [`tools/README.md`](tools/README.md)。
 
-### 4. 修听错的词（和 AI 一起做）
+### 5. 修听错的词（和 AI 一起做）
 
-转写总会把专名听错（`Muggle` 听成 `muckle`，`Dursley-ish` 听成 `undersley-ish`）。这类错**不要在 raw 里改**，集中登记到 `data/corrections.json`：App 打开某一章时先套这张表，再分词。
+转写总会把专名听错（`Muggle` 听成 `muckle`）。这类错**不要在 raw 里改**，集中登记到这套内容自己的 `data/<来源>/<书>/corrections.json`：App 打开某一章时先套这张表，再分词。
 
 表长这样，字段说明和一段可以直接粘给 AI 的提示词都在 [`data/README.md`](data/README.md)：
 
@@ -105,26 +116,24 @@ python3 tools/build_data.py --raw-dir data/raw/book1 --book book1 --audio-dir au
 }
 ```
 
-你把 `data/corrections.json` 的模板连同原句丢给豆包或别的 AI，说「按这个模板，把听错的词更新进去」，比让它自由发挥稳得多——因为模板就是代码真正在读的那个格式。
-
-### 5. 注释不用预热
-
-注释是你在读的时候一条条写出来的，写第一条时 App 会自动建 `data/notes.json`。想先批量生成也可以，格式见 [`data/README.md`](data/README.md)。
+注释不用预热：你在读的时候一条条写，App 会自动在这套内容目录下建 `notes.json`；想先批量生成也可以，格式见 [`data/README.md`](data/README.md)。
 
 ## 目录地图
 
 ```
 index.html            单页入口
 css/style.css         全部样式
-js/app.js             主逻辑（播放、跳句、注释、复习台、搜索、定时）
+js/app.js             主逻辑（三级选择、播放、跳句、注释、复习台、搜索、定时）
 js/text.js            分词与词条匹配
 js/md.js              注释的 Markdown 渲染
-js/store.js           本地存储、注释镜像、设置
-serve.py              本地服务：Range / no-store / MIME / POST /api/notes
+js/store.js           本地存储、注释镜像、设置（按书分桶）
+js/cards.js           卡片复习（进度也按书分桶）
+serve.py              本地服务：Range / no-store / MIME / POST /api/notes?book=
 start.sh              一键启动
-tools/build_data.py   转写 → 句子文件 + index.json
-data/                 你的数据，见 data/README.md
-audio/                你的音频，见 audio/README.md
+tools/build_data.py   转写 → 句子文件 + 这套的 index.json
+data/sources.json     注册表：来源 → 书/课 → 章
+data/<来源>/<书>/      句子文件、校正表、注释、进度
+audio/<来源>/<书>/     这套内容的 mp3
 docs/                 界面截图
 ```
 
@@ -162,7 +171,7 @@ docs/                 界面截图
 | 东西 | 位置 |
 |---|---|
 | 注释（浏览器内） | `localStorage` 的 `hp-notes-v1` |
-| 注释（磁盘镜像） | `data/notes.json`，上一版留在 `data/notes.prev.json` |
+| 注释（磁盘镜像） | `data/<来源>/<书>/notes.json`，上一版留在 `.prev.json`；注释、位置、卡片都按 `bookId` 分桶 |
 | 设置 | `hp-settings-v1`（领先毫秒、字号、深色、速度档、搜索模式、每句几遍、定时时长与轮数） |
 | 阅读位置 | `hp-pos-v1` |
 

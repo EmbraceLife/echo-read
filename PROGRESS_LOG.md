@@ -171,3 +171,22 @@
 - 句子挨得近时窗口会重叠，重叠的只播一次，不会来回倒；
 - 整串仍是单向前进的，不需要额外记录"这组播到第几句"；
 - 顶部播放条写「第 N/M 组」，M 是筛选出的句子数（13 个词条 → 13 组），不是展开后的总句数。
+
+---
+
+## 阶段 16 · 多来源三级目录（来源 → 书/课 → 章）
+
+之前全站只挂着《哈利波特》第一本，路径全是写死的扁平结构。现在重构成三套下拉：**来源**（Harry Potter / Jeremy Howard / Karpathy）→ **书或课程** → **章**，换一套内容，注释、进度、SRS 卡片各走各的桶，互不串台。
+
+目录约定（数据和音频镜像对齐）：
+
+```
+data/<来源>/<书>/      index.json · chNN.sentences.json · corrections.json · notes.json · srs.json · raw/ · transcript/
+audio/<来源>/<书>/     chNN.mp3
+```
+
+- 注册表 `data/sources.json`：列来源、每本的 id 和它的 index；`bookId` 是两段 `来源/书`，同时当 localStorage 分桶键和接口的 `book` 参数。
+- 前端：`loadSources → selectSource → buildBookSelect → selectBook`；切书时清播放队列、换 `HPStore` / `HPCards` 的 context，注释和位置按 `bookId` 前缀分桶。
+- 服务端：`/api/notes`、`/api/srs` 都带 `?book=`，路径用正则 `^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)?$` 挡 `..` 穿越，坏 book 返回 400。
+- 公开仓库只留公版 Alice 样例；HP / Jeremy / Karpathy 的私人数据都被 `.gitignore` 挡住，不进公开仓库。
+- HP 第二部的转写还是半成品，本轮保持旧扁平残留目录，没硬迁。

@@ -1,14 +1,13 @@
-# data/raw/ —— 放原始转写
+# 原始转写 —— 放每本书的 raw 片段
 
 ```
-data/raw/
-└── book1/
-    ├── chapter1.json
-    ├── chapter2.json
-    └── ...
+data/<来源>/<书>/raw/
+├── chapter1.json
+├── chapter2.json
+└── ...
 ```
 
-一章一个 JSON，按 `chapterN.json` 命名（不带两位补零，脚本按数字排）。这里放**转写工具的原样输出**，不要手工改：听错的词去 `data/corrections.json` 登记，脚本会处理。
+一章一个 JSON，按 `chapterN.json` 命名（不带两位补零，脚本按数字排）。这里放**转写工具的原样输出**，不要手工改：听错的词去这套内容的 `corrections.json` 登记，脚本会处理。
 
 `tools/build_data.py` 两种格式都认：
 
@@ -32,4 +31,4 @@ whisper ch01.mp3 --model small --language en --output_format json
 
 模型选 `small` 通常够用；专名错得多就换 `medium`，代价是慢好几倍。`--word_timestamps` 不需要，句子级时间轴已经够跳句了。
 
-这个目录默认被 `.gitignore` 挡掉（`raw/**/*.json`）：转写体积大、可重建，不适合进仓库。
+这个目录默认被 `.gitignore` 挡掉（`data/*/*/raw/**`）：转写体积大、可重建，不适合进仓库。

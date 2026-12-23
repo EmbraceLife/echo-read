@@ -1,6 +1,6 @@
 # tools/ —— 数据脚本
 
-只有一支：`build_data.py`。它把「转写碎片」变成「一句一行 + 时间轴」，并维护 `data/index.json`。
+只有一支：`build_data.py`。它把「转写碎片」变成「一句一行 + 时间轴」，并维护这套内容的 `index.json`。
 
 ## 它解决什么问题
 
@@ -24,16 +24,16 @@ Dursley of …  00:12.220-00:17.980
 
 ```bash
 python3 tools/build_data.py \
-  --raw data/raw/book1/chapter1.json \
-  --book book1 --ch 1 \
-  --audio audio/book1/ch01.mp3 \
-  --title "Chapter 1"
+  --raw data/hp/book1/raw/chapter1.json \
+  --book hp/book1 --ch 1 --index data/hp/book1/index.json \
+  --audio audio/hp/book1/ch01.mp3 --title "Chapter 1"
 ```
 
 一整本（自动按 `chapterN.json` 排序、逐章生成并登记）：
 
 ```bash
-python3 tools/build_data.py --raw-dir data/raw/book1 --book book1 --audio-dir audio/book1
+python3 tools/build_data.py --raw-dir data/hp/book1/raw --book hp/book1 \
+  --index data/hp/book1/index.json --audio-dir audio/hp/book1
 ```
 
 ## 参数
@@ -41,18 +41,18 @@ python3 tools/build_data.py --raw-dir data/raw/book1 --book book1 --audio-dir au
 | 参数 | 默认 | 作用 |
 |---|---|---|
 | `--raw` / `--raw-dir` | — | 一章的转写 / 一整本的转写目录（二选一） |
-| `--book` | 必填 | 书目录名，如 `book1` |
+| `--book` | 必填 | 「来源/书」两段，如 `hp/book1` |
 | `--ch` | — | 单文件模式下的章号 |
 | `--title` | 空 | 章节标题，显示在顶栏 |
 | `--audio` / `--audio-dir` | 空 | 这一章的 mp3 相对路径 / 整本的音频目录（按 `chNN.mp3`） |
-| `--index` | `data/index.json` | 索引文件路径 |
+| `--index` | — | 这套内容的 `index.json` 路径（`--no-index` 时可省） |
 | `--no-index` | 关 | 只写句子文件，不动索引 |
 | `--lead-ms` | 500 | 文字领先声音多少毫秒 |
 | `--gap` | 1.5 | 静默超过几秒强行断句 |
 
 ## 它会写什么
 
-- `data/<book>/chNN.sentences.json`
-- `data/index.json`（不存在就新建；存在就替换这一章的登记，其余章原样保留）
+- `data/<来源>/<书>/chNN.sentences.json`
+- `data/<来源>/<书>/index.json`（不存在就新建；存在就替换这一章的登记，其余章原样保留）
 
 在**仓库根目录**跑（脚本按仓库根的相对路径写文件）。转写多、想并联跑也随意，每章之间不共享状态。

@@ -5,17 +5,26 @@ audio/**/*.mp3
 audio/**/*.m4a
 audio/**/*.wav
 
-# 原始转写
-data/raw/**/*.json
+# 原始转写：按「来源/书」分目录，整层不进公开仓库
+data/*/*/raw/**
+data/raw/**
 
-# 注释与备份（App 自动生成）
-data/notes.json
-data/notes.prev.json
+# 注释、SRS 进度与备份（App 自动生成；按书分桶），样例除外
+data/*/*/notes.json
+data/*/*/notes.prev.json
+data/*/*/srs.json
+data/*/*/srs.prev.json
+!data/sample/notes.json
+!data/sample/srs.json
+
+# 私人内容：三套来源目录整体不进公开仓库（公开版只留 data/sample 样例）
+data/hp/**
+data/jeremy/**
+data/karpathy/**
 
 # 由 tools/build_data.py 生成的句子数据（原文多半有版权，默认不提交；样例除外）
-data/*/*.sentences.json
+data/*/*/*.sentences.json
 !data/sample/*.sentences.json
-data/book*/
 
 # ---- 编辑器 / 系统 ----
 .DS_Store

@@ -1,0 +1,17 @@
+{
+ "v": 1,
+ "sources": [
+  {
+   "id": "sample",
+   "title": "公版样例 · Alice",
+   "kind": "book",
+   "books": [
+    {
+     "id": "sample/alice-01",
+     "title": "Alice · 第一章（公版样例）",
+     "index": "data/sample/index.json"
+    }
+   ]
+  }
+ ]
+}

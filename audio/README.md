@@ -2,16 +2,16 @@
 
 ```
 audio/
-└── book1/
+└── <来源>/<书>/
     ├── ch01.mp3
     ├── ch02.mp3
     └── ...
 ```
 
-一条规矩：**一章一个 mp3，按 `chNN.mp3` 两位数字命名**，书名一层文件夹。`ch01` 对应 `data/book1/ch01.sentences.json` 和 `index.json` 里登记的第 1 章。
+一条规矩：**一章一个 mp3，按 `chNN.mp3` 两位数字命名**，「来源 / 书」两层文件夹。`ch01` 对应 `data/<来源>/<书>/ch01.sentences.json` 和这套 `index.json` 里登记的第 1 章。
 
 - 时长、码率都不限，`tools/build_data.py` 会自己探时长；探不到时传 `--duration` 手填
-- 命名对不上就会「页面没有这一章」，先看 `data/index.json` 里 `audio` 那条路径是不是这个文件
+- 命名对不上就会「页面没有这一章」，先看这套 `index.json` 里 `audio` 那条路径是不是这个文件
 - 大文件不用怕：`serve.py` 支持 Range 请求，跳句只取需要的字节，不会把整章先下完
 
 ## 仓库自带的那段

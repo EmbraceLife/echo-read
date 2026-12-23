@@ -14,7 +14,8 @@
 (function () {
   'use strict';
 
-  const KEY = 'hp-srs-v1';
+  let bookId = '';
+  const KEY_PREFIX = 'hp-srs-v1:';
   const NEW_PER_DAY = 10;
   const DAY = 86400000;
   const GRADES = [
@@ -30,9 +31,11 @@
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
 
+  function key() { return KEY_PREFIX + bookId; }
+
   function loadState() {
     let st = null;
-    try { st = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { st = null; }
+    try { st = JSON.parse(localStorage.getItem(key()) || 'null'); } catch (e) { st = null; }
     if (!st || !st.cards) st = { v: 1, cards: {}, day: { date: today(), newN: 0 } };
     if (!st.day || st.day.date !== today()) st.day = { date: today(), newN: 0 };
     return st;
@@ -44,16 +47,16 @@
   let mirrorTimer = null;
 
   function saveLocal() {
-    try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {}
+    try { localStorage.setItem(key(), JSON.stringify(ST)); } catch (e) {}
   }
 
-  /* 本地跑的时候，进度同时写进 data/srs.json：浏览器清缓存也不会丢 */
+  /* 本地跑的时候，进度同时写进这本书自己的 srs.json：浏览器清缓存也不会丢 */
   function saveState() {
     saveLocal();
     if (!LOCAL) return;
     clearTimeout(mirrorTimer);
     mirrorTimer = setTimeout(function () {
-      fetch('/api/srs', {
+      fetch('/api/srs?book=' + encodeURIComponent(bookId), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(ST),
@@ -62,8 +65,8 @@
   }
 
   function hydrate() {
-    if (!LOCAL) return;
-    fetch('/api/srs', { cache: 'no-store' })
+    if (!LOCAL || !bookId) return;
+    fetch('/api/srs?book=' + encodeURIComponent(bookId), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d || !d.cards) return;
@@ -215,7 +218,14 @@
     });
   }
 
-  window.HPCards = { todayCards: todayCards };
+  /* 换书 / 换课程：进度按这本书重新分桶，并把磁盘那份接上 */
+  function setContext(id) {
+    bookId = id || '';
+    ST = loadState();
+    hydrate();
+  }
+
+  window.HPCards = { todayCards: todayCards, setContext: setContext };
 
   function counts(pool) {
     const rev = dueReview(pool).length;

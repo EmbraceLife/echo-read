@@ -1,34 +1,36 @@
 # data/ —— 你的数据都在这里
 
-这个文件夹里除了样例，其余都由你自己准备或由 App / 脚本生成。**没有一份是需要手动拼的**：要么脚本生成，要么 App 自己写。
+三级结构：**来源（source）→ 书 / 课（book）→ 章**。除了样例，其余都由你自己准备或由 App / 脚本生成。**没有一份是需要手动拼的**：要么脚本生成，要么 App 自己写。
 
 ## 文件清单
 
 | 文件 / 目录 | 谁产生 | 要提交到 git 吗 | 说明 |
 |---|---|---|---|
-| `index.json` | `tools/build_data.py` 生成 | 可以 | 章节登记表：App 打开时先读它，知道有几章、每章的音频和句子文件在哪 |
-| `book1/ch01.sentences.json` … | `tools/build_data.py` 生成 | 不建议 | 一章一个句子文件；原文多半有版权，`.gitignore` 默认挡掉 |
-| `raw/book1/chapter1.json` … | 你的转写工具（Whisper 等） | 不建议 | 原始转写，体积大、且只是中间产物，默认被挡掉 |
-| `corrections.json` | **你 + AI** 维护 | 建议 | 听错词的校正表，空表模板已经在这里 |
-| `notes.json` | App 自动写（读完第一条注释就有了） | 不建议 | 你写的注释，属于私人内容 |
-| `notes.prev.json` | `serve.py` 自动备份 | 不建议 | 上一次写入前的版本 |
+| `sources.json` | 你维护 | 可以 | 注册表：列出来源、每一套书/课，以及它们的 `index.json` 在哪；顶栏三级下拉照它建 |
+| `<source>/<book>/index.json` | `tools/build_data.py` 生成 | 可以 | 这套内容的章节登记表：有几章、每章的音频和句子文件在哪 |
+| `<source>/<book>/ch01.sentences.json` … | `tools/build_data.py` 生成 | 不建议 | 一章一个句子文件；原文多半有版权，`.gitignore` 默认挡掉 |
+| `<source>/<book>/raw/chapter1.json` … | 你的转写工具（Whisper 等） | 不建议 | 原始转写，体积大、且只是中间产物，默认被挡掉 |
+| `<source>/<book>/corrections.json` | **你 + AI** 维护 | 建议 | 这套内容听错词的校正表，空表模板已经在这里 |
+| `<source>/<book>/notes.json` | App 自动写（读完第一条注释就有了） | 不建议 | 你写的注释，属于私人内容 |
+| `<source>/<book>/srs.json` | App 自动写（卡片进度） | 不建议 | 卡片复习进度，属于私人内容 |
 | `sample/alice-01.sentences.json` | 仓库自带 | 是 | 公版样带的句子文件，只为让你 clone 下来就能跑 |
 
-`.gitignore` 已经挡掉了 `notes.json`、`notes.prev.json`、`book*/`、`raw/**/*.json`，所以正常 `git add` 不会把你的私人内容推上去。
+`.gitignore` 已经挡掉了 `hp/`、`jeremy/`、`karpathy/` 这些私人目录，以及 `notes.json`、`srs.json`、`raw/**/*.json`，所以正常 `git add` 不会把你的私人内容推上去。
 
 ## index.json 长什么样
 
 ```json
 {
-  "book": "book1",
+  "book": "hp/book1",
   "title": "My audiobook",
   "leadMs": 500,
+  "corrections": "data/hp/book1/corrections.json",
   "chapters": [
     {
       "chapter": 1,
       "title": "Chapter 1",
-      "audio": "audio/book1/ch01.mp3",
-      "data": "data/book1/ch01.sentences.json",
+      "audio": "audio/hp/book1/ch01.mp3",
+      "data": "data/hp/book1/ch01.sentences.json",
       "duration": 1908.04,
       "count": 395
     }
@@ -47,10 +49,10 @@
 ```json
 {
   "meta": {
-    "book": "book1",
+    "book": "hp/book1",
     "chapter": 1,
     "title": "Chapter 1",
-    "audio": "audio/book1/ch01.mp3",
+    "audio": "audio/hp/book1/ch01.mp3",
     "duration": 1908.04,
     "leadMs": 500,
     "source": "raw transcript → sentences rebuilt by tools/build_data.py"
@@ -68,9 +70,9 @@
 - `text`：整句原文。词是怎么分的不用写进文件，App 打开时自己分
 - `src`：这一句由原始转写的第几块拼起来的，出问题时方便回头查
 
-## corrections.json —— 和 AI 一起做的那一步
+## `<source>/<book>/corrections.json` —— 和 AI 一起做的那一步
 
-转写会把专名听错。这类错**不要在 raw 里改**：raw 是你的原始证据，改了就查不出错在哪。正确的位置是这张表。
+转写会把专名听错。这类错**不要在 raw 里改**：raw 是你的原始证据，改了就查不出错在哪。正确的位置是这套内容目录下的校正表。
 
 字段：
 
@@ -138,4 +140,4 @@
 - `tags`：附加标签，`幽默` / `启发`
 - `at`：这条注释是在哪一句上写的（`ch` 章号，`si` 句号）。复习台「搜索框空、没有标签」时播的就是这些句子；没有 `at` 的老条目会退回到这个短语在全书第一次出现的位置
 
-写进 `data/notes.json` 的东西，下次打开 App 会合并进浏览器里那份（两边都有时，新的覆盖旧的）。
+写进这套内容 `notes.json` 的东西，下次打开 App 会合并进浏览器里那份（两边都有时，新的覆盖旧的）；换一套内容，注释互不串台。
