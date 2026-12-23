@@ -446,7 +446,7 @@
     buildUi();
     pool = buildPool();
     syncChip();
-    hydrate();                       // 有 data/srs.json 就把磁盘进度接上
+    hydrate();                       // 有这套内容的 srs.json 就把磁盘进度接上
     // 笔记改过（新增词条）就重算池子
     setInterval(function () {
       if (open) return;
