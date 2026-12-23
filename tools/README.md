@@ -1,6 +1,18 @@
 # tools/ —— 数据脚本
 
-只有一支：`build_data.py`。它把「转写碎片」变成「一句一行 + 时间轴」，并维护这套内容的 `index.json`。
+两支：`build_data.py` 把「转写碎片」变成「一句一行 + 时间轴」并维护 `index.json`；`mp4_to_mp3.sh` 把视频抽出成网站用的 mp3（原 mp4 保留）。
+
+## mp4_to_mp3.sh —— 视频转 mp3
+
+```bash
+bash tools/mp4_to_mp3.sh 视频.mp4                 # 同目录出同名 .mp3
+bash tools/mp4_to_mp3.sh 视频.mp4 ch01.mp3       # 指定输出（网站章节音频按 chNN.mp3 命名）
+bash tools/mp4_to_mp3.sh a.mp4 b.mp4 ...          # 批量
+```
+
+依赖 ffmpeg（`brew install ffmpeg`）。只抽音频流（`-vn`），libmp3lame VBR q5，44.1k 立体声；视频文件本身不删不改。
+
+## build_data.py —— 转写碎片 → 句子文件
 
 ## 它解决什么问题
 

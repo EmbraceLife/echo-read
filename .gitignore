@@ -1,9 +1,18 @@
 # ---- 你自己的东西，不进仓库 ----
-# 音频（自带的公版样例除外）
+# 音频 / 视频（自带的公版样例除外）
 audio/**/*.mp3
 !audio/sample/*.mp3
 audio/**/*.m4a
 audio/**/*.wav
+audio/**/*.mp4
+audio/**/*.mov
+audio/**/*.mkv
+audio/**/*.webm
+
+# 私人来源目录整体不进公开仓库（公开版只留 audio/sample）
+audio/hp/**
+audio/jeremy/**
+audio/karpathy/**
 
 # 原始转写：按「来源/书」分目录，整层不进公开仓库
 data/*/*/raw/**
