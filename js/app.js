@@ -8,6 +8,7 @@
     stage: document.getElementById('stage'),
     sourceSelect: document.getElementById('sourceSelect'),
     bookSelect: document.getElementById('bookSelect'),
+    variantBar: document.getElementById('variantBar'),
     chapterSelect: document.getElementById('chapterSelect'),
     chapterTitle: document.getElementById('chapterTitle'),
     timecode: document.getElementById('timecode'),
@@ -82,6 +83,13 @@
     plStop: document.getElementById('plStop'),
     helpBtn: document.getElementById('helpBtn'),
     keysPanel: document.getElementById('keysPanel'),
+    qaPanel: document.getElementById('qaPanel'),
+    qaQuestion: document.getElementById('qaQuestion'),
+    qaSummary: document.getElementById('qaSummary'),
+    qaMeta: document.getElementById('qaMeta'),
+    qaSave: document.getElementById('qaSave'),
+    qaCancel: document.getElementById('qaCancel'),
+    qaClose: document.getElementById('qaClose'),
     toast: document.getElementById('toast'),
     hint: document.getElementById('hint')
   };
@@ -97,7 +105,8 @@
   const S = {
     sources: null,        // data/sources.json：来源 → 书/课 → 章 的注册表
     source: null,         // 当前来源 id（hp / jeremy / karpathy）
-    book: null,           // 当前书 / 课 id（hp/book1）
+    book: null,           // 当前书 / 课 id（hp/book1）；挂版本时这里指向该版本的数据目录
+    variant: null,        // 当前版本 id（original / dialogue），单版本的书保持 null
     index: null,          // 当前这套内容的 index.json（章节清单）
     ch: null,             // 当前章数据
     chapIndex: null,      // 匹配结果
@@ -124,6 +133,7 @@
     hl: 0,                // 高亮用第几种颜色
     hlCycle: false,       // 每句换一种颜色
     marks: { base: null, front: null },  // 基准线 / 前锋线：{ch,si}，各只留一条
+    qa: { q: null, a: null },           // 问答卡草稿：q=问题/起点句，a=回答/终点句，{ch,si}
     actSi: null           // 正在哪一行上悬停（给 Ctrl + 悬停的小按钮用）
   };
 
@@ -332,8 +342,12 @@
         S.sources = (doc && doc.sources) || [];
         if (!S.sources.length) { el.stage.innerHTML = '<p class="dim">注册表 data/sources.json 是空的。</p>'; return; }
         buildSourceSelect();
-        const last = localStorage.getItem('hp-last-src') || S.sources[0].id;
-        selectSource(last);
+        const qs = new URLSearchParams(location.search);
+        const wantSrc = qs.get('src');
+        const last = (wantSrc && S.sources.some(function (x) { return x.id === wantSrc; })) ? wantSrc
+                   : (localStorage.getItem('hp-last-src') || S.sources[0].id);
+        /* ?book=&variant= 用来直开某个版本（也方便截图验收） */
+        selectSource(last, { book: qs.get('book'), variant: qs.get('variant') });
       })
       .catch(function (e) {
         console.error(e);
@@ -357,7 +371,9 @@
     localStorage.setItem('hp-last-src', src.id);
     buildBookSelect(src);
     const lastBook = localStorage.getItem('hp-last-book:' + src.id);
-    const book = src.books.find(function (b) { return b.id === lastBook; }) || src.books[0];
+    const wantBook = opts && opts.book;
+    const book = (wantBook && src.books.filter(function (b) { return b.id === wantBook; })[0])
+              || src.books.filter(function (b) { return b.id === lastBook; })[0] || src.books[0];
     selectBook(book.id, opts);
   }
 
@@ -370,21 +386,44 @@
     });
   }
 
+  /* 一本书可以有多个版本（原声独白 / 双人对话），书下拉只管"哪套内容"，
+     版本用书后面那排小按钮切；切版本等于换一套数据目录，笔记与进度各自独立。 */
+  function variantsOf(book) {
+    const list = (book && book.variants) || [];
+    return list.filter(function (v) { return v && (v.index || v.book); });
+  }
+
   function selectBook(bookId, opts) {
     const src = S.sources.find(function (x) { return x.id === S.source; }) || S.sources[0];
     const book = src.books.find(function (b) { return b.id === bookId; }) || src.books[0];
+    const vs = variantsOf(book);
+    const wantVar = opts && opts.variant;
+    const lastVar = vs.length ? localStorage.getItem('hp-last-var:' + book.id) : null;
+    const v = (wantVar && vs.filter(function (x) { return x.id === wantVar; })[0])
+           || vs.filter(function (x) { return x.id === lastVar; })[0] || vs[0] || null;
     S.book = book.id;
     el.bookSelect.value = book.id;
     localStorage.setItem('hp-last-book:' + src.id, book.id);
+    openVariant(book, v, opts);
+  }
+
+  /* v = null 时就是老的单版本书 */
+  function openVariant(book, v, opts) {
+    const dataId = (v && v.book) || book.id;   // 真正放句子/音频的目录
+    S.book = dataId;
+    S.variant = v ? v.id : null;
+    if (v) localStorage.setItem('hp-last-var:' + book.id, v.id);
+    renderVariantBar(book, v);
 
     /* 换一套内容：清掉全书索引缓存和复习播放队列；注释、卡片进度按这本书重新接 */
     BOOK = null;
     PL.list = []; PL.i = 0; PL.running = false;
     el.plBar.classList.add('hidden');
-    HPStore.setContext(book.id, 'data/' + book.id + '/notes.json');
-    if (window.HPCards) window.HPCards.setContext(book.id);
+    HPStore.setContext(dataId, 'data/' + dataId + '/notes.json');
+    if (window.HPCards) window.HPCards.setContext(dataId);
 
-    fetch(book.index, { cache: 'no-cache' })
+    const idxPath = (v && v.index) || book.index;
+    fetch(idxPath, { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (idx) {
         S.index = idx;
@@ -392,15 +431,36 @@
         loadCorrections(function () {
           HPStore.hydrate(function () {
             corrAliasMigrate();
-            const lastCh = parseInt(localStorage.getItem('hp-last-ch:' + book.id) || '1', 10) || 1;
+            const lastCh = parseInt(localStorage.getItem('hp-last-ch:' + dataId) || '1', 10) || 1;
             loadChapter((opts && opts.chapter != null) ? opts.chapter : lastCh);
           });
         });
       })
       .catch(function (e) {
         console.error(e);
-        el.stage.innerHTML = '<p class="dim">这套内容的章节清单读不出来：' + book.index + '</p>';
+        el.stage.innerHTML = '<p class="dim">这套内容的章节清单读不出来：' + idxPath + '</p>';
       });
+  }
+
+  function renderVariantBar(book, active) {
+    const bar = el.variantBar;
+    if (!bar) return;
+    const vs = variantsOf(book);
+    bar.innerHTML = '';
+    bar.classList.toggle('hidden', vs.length < 2);
+    if (vs.length < 2) return;
+    vs.forEach(function (v) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'vchip' + (active && v.id === active.id ? ' on' : '');
+      b.textContent = v.title || v.id;
+      if (v.note) b.title = v.note;
+      b.addEventListener('click', function () {
+        if (active && v.id === active.id) return;
+        openVariant(book, v, {});
+      });
+      bar.appendChild(b);
+    });
   }
 
   function buildChapterSelect() {
@@ -631,12 +691,15 @@
       const m = markAt(kind);
       if (m && m.ch === ch && m.si === si) hits.push(kind);
     });
+    const qa = S.qa || {};
+    if (qa.q && qa.q.ch === ch && qa.q.si === si) hits.push('qaq');
+    if (qa.a && qa.a.ch === ch && qa.a.si === si) hits.push('qaa');
     if (!hits.length) return null;
     const wrap = document.createDocumentFragment();
     hits.forEach(function (kind) {
       const tag = document.createElement('span');
       tag.className = 'line-tag ' + kind;
-      tag.textContent = MARK_DEF[kind].label;
+      tag.textContent = kind === 'qaq' ? '问' : kind === 'qaa' ? '答' : MARK_DEF[kind].label;
       wrap.appendChild(tag);
     });
     wrap.appendChild(document.createTextNode(' '));
@@ -674,6 +737,65 @@
       loadChapter(m.ch, { si: m.si, play: true });
       toast('跳到' + def.label + '（' + label + '），往后播');
     }
+  }
+
+  /* ---------- 问答卡：起点 / 终点标记 ---------- */
+  function qaSegText(si) {
+    const seg = S.ch && S.ch.segments[si];
+    return seg ? seg.text : '';
+  }
+
+  function setQaMark(which, si) {
+    if (!S.ch || si == null) return;
+    if (si >= S.ch.segments.length) return;
+    S.qa[which] = { ch: S.ch.meta.chapter, si: si };
+    renderWindow(true);
+    toast(which === 'q' ? '第 ' + (si + 1) + ' 句标成了问题开头（Q）' : '第 ' + (si + 1) + ' 句标成了回答结尾（1）');
+    if (S.qa.q && S.qa.a) {
+      if (S.qa.a.si < S.qa.q.si) { toast('回答结尾要在问题开头之后，再标一次'); return; }
+      openQaPanel();
+    }
+  }
+
+  function qaKey() {
+    const q = S.qa.q, a = S.qa.a;
+    return 'q:' + q.ch + ':' + q.si + ':' + a.si;
+  }
+
+  function openQaPanel() {
+    const q = S.qa.q, a = S.qa.a;
+    const entry = HPStore.getEntry(qaKey());
+    el.qaMeta.textContent = '第 ' + q.ch + ' 章 · 第 ' + (q.si + 1) + ' 句 → 第 ' + (a.si + 1) + ' 句';
+    el.qaQuestion.value = entry ? (entry.display || '') : qaSegText(q.si);
+    el.qaSummary.value = entry ? (entry.note || '') : '';
+    el.qaPanel.classList.remove('hidden');
+    setTimeout(function () { try { el.qaQuestion.focus(); } catch (e) {} }, 200);
+  }
+
+  function closeQaPanel() { el.qaPanel.classList.add('hidden'); }
+
+  function commitQa() {
+    const q = S.qa.q, a = S.qa.a;
+    if (!q || !a) return;
+    const question = el.qaQuestion.value.trim() || qaSegText(q.si);
+    const summary = el.qaSummary.value.trim();
+    HPStore.upsert(qaKey(), {
+      type: 'qa', kind: '问答', display: question, note: summary,
+      at: { ch: q.ch, si: q.si, siEnd: a.si }
+    });
+    S.qa = { q: null, a: null };
+    closeQaPanel();
+    refreshAfterNoteChange();
+    toast('问答卡已存好');
+  }
+
+  /* 播一段区间：从 from 句播到 to 句，到 to 句尾暂停，不往下走 */
+  function playRange(from, to) {
+    if (!S.ch) return;
+    from = clamp(from, 0, S.ch.segments.length - 1);
+    to = clamp(to, from, S.ch.segments.length - 1);
+    goTo(from, { play: true });
+    S.only = { from: from, to: to };
   }
 
   /* ---------- Ctrl + 悬停：句子上方升起两个小按钮 ---------- */
@@ -773,9 +895,10 @@
       }
     }
 
-    // 单句边界：点词 / 单句重听只播这一句，播完停在句尾，不顺着往下走
+    // 单句 / 区间边界：点词 / 单句重听只播这一句；问答卡拉一段区间，播到终点句尾停
     if (S.only !== null && !S.loop) {
-      const segOnly = S.ch.segments[S.only];
+      const onlyIdx = (typeof S.only === 'object') ? S.only.to : S.only;
+      const segOnly = S.ch.segments[onlyIdx];
       if (segOnly && audio.currentTime >= segOnly.end - 0.12) {
         audio.currentTime = Math.max(0, segOnly.end - 0.06);
         S.only = null;
@@ -1393,6 +1516,14 @@
     return (BOOK.index.get(key) || []).slice().sort(function (a, b) { return (a.ch - b.ch) || (a.si - b.si); });
   }
 
+  /* 一条注释落在哪些句子：普通词条靠全书索引，问答卡直接用存下的区间起点 */
+  function entryPos(en) {
+    if (en.type === 'qa' && en.at && en.at.ch && en.at.si != null) {
+      return [{ ch: en.at.ch, si: en.at.si }];
+    }
+    return occOf(en._key);
+  }
+
   /* ---------------- 标签筛选 ---------------- */
   function tagsOf(en) { return (en.tags || []); }
   function entryHitsFilter(en) {
@@ -1569,7 +1700,7 @@
 
   /* 取一个词条首见那一句的完整原文（给复习台条目显示用） */
   function sourceSentence(en) {
-    const occ = occOf(en._key);
+    const occ = entryPos(en);
     if (!occ.length || !BOOK) return '';
     const seg = (BOOK.chSegs[String(occ[0].ch)] || [])[occ[0].si];
     return seg ? seg.text : '';
@@ -1610,7 +1741,7 @@
     const entries = all.filter(entryHitsFilter);
     const q = normQuery(S.q);
     const seen = new Set();
-    entries.forEach(function (en) { occOf(en._key).forEach(function (o) { seen.add(o.ch + ':' + o.si); }); });
+    entries.forEach(function (en) { entryPos(en).forEach(function (o) { seen.add(o.ch + ':' + o.si); }); });
     const occCount = seen.size;
 
     const setPlayable = function (n, note) {
@@ -1769,7 +1900,7 @@
           nb.textContent = '注释里命中';
           wEl.appendChild(nb);
         }
-        const occ = occOf(en._key);
+        const occ = entryPos(en);
         const notePreview = firstLine(en.note || '（还没写内容）');
         nEl.textContent = occ.length
           ? '全书 ' + occ.length + ' 处 · 首见 第 ' + occ[0].ch + ' 章'
@@ -1874,7 +2005,7 @@
         if (marks.some(function (m) { return m.key === en._key; })) pos = en.at;
       }
       if (!pos) {
-        const occ = occOf(en._key)[0];
+        const occ = entryPos(en)[0];
         if (occ) pos = { ch: occ.ch, si: occ.si };
       }
       if (!pos) return;
@@ -1896,7 +2027,7 @@
       S.bookRows.forEach(function (r) {
         let ch, si, label;
         if (r.kind === 'entry') {
-          const occ = occOf(r.en._key);
+          const occ = entryPos(r.en);
           if (!occ.length) return;
           ch = occ[0].ch; si = occ[0].si;
           label = r.en.display || r.en.key;
@@ -1915,7 +2046,7 @@
     if (!S.filters.length) return notedSentenceList();
 
     filterEntries().forEach(function (en) {
-      occOf(en._key).forEach(function (o) {
+      entryPos(en).forEach(function (o) {
         const k = o.ch + ':' + o.si;
         if (seen.has(k)) return;
         seen.add(k);
@@ -1934,6 +2065,18 @@
     const wide = [];
     anchors.forEach(function (it, a) {
       const segs = BOOK.chSegs[String(it.ch)] || [];
+      /* 问答卡：读起点到终点这一整段，不配上句下句；普通卡照旧扩成上句 / 本句 / 下句 */
+      const range = (it.siEnd != null && it.siEnd > it.si);
+      if (range) {
+        for (let si = it.si; si <= it.siEnd; si++) {
+          if (si < 0 || si >= segs.length) continue;
+          const k = it.ch + ':' + si;
+          if (seen[k]) continue;
+          seen[k] = 1;
+          wide.push({ ch: it.ch, si: si, display: si === it.si ? (it.display || it.word || '') : '', blk: a + 1 });
+        }
+        return;
+      }
       for (let d = -1; d <= 1; d++) {
         const si = it.si + d;
         if (si < 0 || si >= segs.length) continue;
@@ -2185,6 +2328,12 @@
     el.pbEach.addEventListener('click', function () { startPL('each'); });
     el.plStop.addEventListener('click', function () { endPL('已停止复习播放'); });
     el.sheetClose.addEventListener('click', closeSheet);
+    el.qaClose.addEventListener('click', closeQaPanel);
+    el.qaCancel.addEventListener('click', function () { S.qa = { q: null, a: null }; closeQaPanel(); renderWindow(true); });
+    el.qaSave.addEventListener('click', commitQa);
+    el.qaQuestion.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); commitQa(); }
+    });
     el.actRender.addEventListener('click', renderSheet);
     el.actEdit.addEventListener('click', function () {
       setSheetMode('edit');
@@ -2318,7 +2467,9 @@
       e.preventDefault();
       const si = S.actSi;
       if (si == null) { hideActs(); return; }
-      setMark(b.dataset.mark, si);
+      if (b.dataset.mark === 'qaq') setQaMark('q', si);
+      else if (b.dataset.mark === 'qaa') setQaMark('a', si);
+      else setMark(b.dataset.mark, si);
       hideActs();
     });
     /* mac 上 Ctrl + 点是“右键”，会弹系统菜单 —— 这里拦掉，只用来打标记 */
@@ -2454,6 +2605,7 @@
         if (!el.lineActs.classList.contains('hidden')) { hideActs(); return; }
       if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }
         if (!el.sheet.classList.contains('hidden')) { closeSheet(); return; }
+        if (!el.qaPanel.classList.contains('hidden')) { closeQaPanel(); S.qa = { q: null, a: null }; renderWindow(true); return; }
         if (PL.running) { endPL('已停止复习播放'); return; }
         if (!el.book.classList.contains('hidden')) { closeBook(); return; }
         if (!el.panel.classList.contains('hidden')) { closePanel(); return; }
@@ -2492,6 +2644,12 @@
         e.preventDefault();
         if (el.panel.classList.contains('hidden')) el.gearBtn.click();
         else closePanel();
+      } else if (e.key === 'q' || e.key === 'Q') {
+        e.preventDefault();
+        setQaMark('q', S.hi);
+      } else if (e.key === '1') {
+        e.preventDefault();
+        setQaMark('a', S.hi);
       }
     });
 
@@ -2571,20 +2729,44 @@
   }
 
   /* 卡片复习要的两件事：跳到某章某句 / 只念那一句。
-     卡片模块在 js/cards.js，这里把内部接口借给它，别让它自己去摸 S。 */
-  window.__hpCardJump = function (ch, si, mode) {
+     卡片模块在 js/cards.js，这里把内部接口借给它，别让它自己去摸 S。
+     问答卡多带一个 siEnd：从起点播到终点句尾停。 */
+  window.__hpCardJump = function (ch, si, mode, siEnd) {
     ch = Number(ch); si = Number(si);
+    siEnd = (siEnd == null || siEnd === '') ? si : Number(siEnd);
     if (!isFinite(ch) || !isFinite(si) || si < 0) return;
+    if (!isFinite(siEnd) || siEnd < si) siEnd = si;
+    const range = siEnd > si;
     if (TMR.on) stopTMR('去复习原文，定时播放已取消');
     const cur = Number(el.chapterSelect.value);
     if (cur !== ch) {
-      // 跨章：交给 loadChapter，一次性落位；朗读就只念这一句（single）
-      loadChapter(ch, { si: si, play: true, single: mode === 'say' });
+      // 跨章：交给 loadChapter，一次性落位；单句才用 single，区间自己挂边界
+      loadChapter(ch, { si: si, play: true, single: !range });
+      if (range) S.only = { from: si, to: siEnd };
       return;
     }
-    if (mode === 'say') { playSentence(si); return; }
+    if (mode === 'say') {
+      if (range) playRange(si, siEnd); else playSentence(si);
+      return;
+    }
     pause();
     goTo(si, { play: false });
+    if (range) { S.only = { from: si, to: siEnd }; play(); }
+  };
+
+  /* 卡片背面要的区间原文：问答卡按起点 ~ 终点把句子拼起来 */
+  window.__hpCardSegText = function (ch, si, siEnd) {
+    ch = Number(ch); si = Number(si);
+    siEnd = (siEnd == null) ? si : Number(siEnd);
+    let segs = null;
+    if (S.ch && S.ch.meta.chapter === ch) segs = S.ch.segments;
+    else if (BOOK) segs = BOOK.chSegs[String(ch)] || [];
+    if (!segs || !segs.length) return '';
+    si = clamp(si, 0, segs.length - 1);
+    siEnd = clamp(isFinite(siEnd) ? siEnd : si, si, segs.length - 1);
+    const out = [];
+    for (let i = si; i <= siEnd; i++) out.push(segs[i].text);
+    return out.join(' ');
   };
 
   /* ==================== 启动 ==================== */

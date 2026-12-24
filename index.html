@@ -15,6 +15,7 @@
     <span id="brand" class="brand" title="EchoRead 回声阅读">echo read</span>
     <select id="sourceSelect" aria-label="内容来源"></select>
     <select id="bookSelect" aria-label="书 / 课程"></select>
+    <div id="variantBar" class="vbar hidden" role="group" aria-label="版本"></div>
     <select id="chapterSelect" aria-label="章节"></select>
     <span id="chapterTitle" class="dim small"></span>
     <button id="baseBtn" class="chip mark-chip" aria-pressed="false"
@@ -110,6 +111,24 @@
     <button id="actLoop" class="chip">🔁 连听 3 遍</button>
     <button id="actOcc" class="chip hidden">本章还有 0 处</button>
     <button id="actDel" class="chip danger hidden">删除</button>
+  </div>
+</div>
+
+<div id="qaPanel" class="sheet hidden">
+  <div class="sheet-head">
+    <div>
+      <div class="sheet-word">问答卡</div>
+      <div id="qaMeta" class="dim tiny"></div>
+    </div>
+    <button id="qaClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <label class="qa-label dim tiny">问题（卡片正面）</label>
+  <input id="qaQuestion" type="text" placeholder="一句话把这个问题写清楚；留空就用起点句原文">
+  <label class="qa-label dim tiny">大白话总结（可选，贴 Markdown）</label>
+  <textarea id="qaSummary" rows="4" placeholder="把整段回答压成更好记的复述；留空就用起点到终点的原文"></textarea>
+  <div class="sheet-actions">
+    <button id="qaSave" class="chip">存成问答卡</button>
+    <button id="qaCancel" class="chip">取消</button>
   </div>
 </div>
 
@@ -213,6 +232,8 @@
   <div class="keys-row"><span class="kbd">S</span><span class="desc">打开 / 关闭设置（⌘ , 也行）</span></div>
   <div class="keys-row"><span class="kbd">R</span><span class="desc">打开 / 关闭复习台</span></div>
   <div class="keys-row"><span class="kbd">P</span><span class="desc">标记短语（再按 P 取消）</span></div>
+  <div class="keys-row"><span class="kbd">Q</span><span class="desc">把当前句标成问答卡的问题开头</span></div>
+  <div class="keys-row"><span class="kbd">1</span><span class="desc">把当前句标成回答结尾（问答卡）</span></div>
   <div class="keys-row"><span class="kbd">按住 ◀ ▶</span><span class="desc">连续跳句</span></div>
   <p class="keys-note dim tiny">在搜索框 / 文本框里打字时，方向键和空格不触发上面的快捷键。</p>
 </div>
@@ -220,6 +241,8 @@
 <div id="lineActs" class="line-acts hidden" role="menu" aria-label="给这句话打标记">
   <button data-mark="base" class="la base">基准线</button>
   <button data-mark="front" class="la front">前锋线</button>
+  <button data-mark="qaq" class="la qaq">问 · 开头 Q</button>
+  <button data-mark="qaa" class="la qaa">答 · 结尾 1</button>
 </div>
 
 <div id="blackout" class="blackout hidden" aria-label="黑屏中，点一下退出"></div>
@@ -231,6 +254,7 @@
 <script src="js/md.js"></script>
 <script src="js/store.js"></script>
 <script src="js/app.js"></script>
+<script src="js/fsrs.js"></script>
 <script src="js/cards.js"></script>
 </body>
 </html>

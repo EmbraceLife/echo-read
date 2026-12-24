@@ -163,8 +163,8 @@ const HPStore = (function () {
   function upsert(key, patch) {
     const d = get();
     const cur = d.entries[key] || {
-      type: key.slice(0, 1) === 'p' ? 'phrase' : 'word',
-      key: key.replace(/^[wp]:/, ''),
+      type: key.slice(0, 1) === 'p' ? 'phrase' : (key.slice(0, 1) === 'q' ? 'qa' : 'word'),
+      key: key.replace(/^[wpq]:/, ''),
       display: patch.display || key.replace(/^[wp]:/, ''),
       note: '',
       kind: '生词',

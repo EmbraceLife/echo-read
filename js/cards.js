@@ -10,7 +10,12 @@
    排程：极简 SM-2。四档打分 忘记 / 有点难 / 还行 / 很熟。
    阶梯 10 分钟 → 1 天 → 3 天 → 8 天 → 20 天 → 45 天……
    每天新卡上限 10 张，同一个词一天只放一张卡。
-   进度存 localStorage（hp-srs-v1），可整包导出 json。 */
+   进度存 localStorage（hp-srs-v1），可整包导出 json。
+
+   复习记录（revlog）：每评一次分，就往 ST.rev 追加一行，字段照 Anki
+   的 revlog 表来（id/cid/ease/ivl/lastIvl/time/type），其中 ease 在
+   FSRS 时代存的是 1–4 的评分。这样以后要自己算 FSRS、要用
+   fsrs-optimizer 训练参数、或者同步进真 Anki，都不用返工。 */
 (function () {
   'use strict';
 
@@ -18,6 +23,12 @@
   const KEY_PREFIX = 'hp-srs-v1:';
   const NEW_PER_DAY = 10;
   const DAY = 86400000;
+  /* revlog 列顺序（照 Anki）：at=复习时刻ms, cid=卡片id, rating=评分1–4,
+     ivlAfter=这次排的天数, ivlBefore=评分前的天数, elapsedMs=看了多久,
+     type=0 学新卡 / 1 重学 / 2 复习（Anki 还有 3 提前练、4 手动重排，我们不用） */
+  const REV_COLS = ['at', 'cid', 'rating', 'ivlAfter', 'ivlBefore', 'elapsedMs', 'type'];
+  const REV_MAX = 50000;        // 兜底，超了就丢最老的，别把 localStorage 塞爆
+  const CAP_MS = 60000;         // 对齐 Anki 的 cap_answer_time_to_secs=60
   const GRADES = [
     { id: 0, label: '忘记', cls: 'g0', tip: '完全想不起来（10 分钟后再来）' },
     { id: 1, label: '有点难', cls: 'g1', tip: '想了很久才对（间隔减半）' },
@@ -36,8 +47,10 @@
   function loadState() {
     let st = null;
     try { st = JSON.parse(localStorage.getItem(key()) || 'null'); } catch (e) { st = null; }
-    if (!st || !st.cards) st = { v: 1, cards: {}, day: { date: today(), newN: 0 } };
+    if (!st || !st.cards) st = { v: 1, cards: {}, day: { date: today(), newN: 0 }, rev: [] };
     if (!st.day || st.day.date !== today()) st.day = { date: today(), newN: 0 };
+    if (!Array.isArray(st.rev)) st.rev = [];          // 老存档没有 revlog：补一个空表，不迁移
+    st.revcols = REV_COLS;                            // 列顺序以代码为准，旧文件也补上
     return st;
   }
 
@@ -79,6 +92,22 @@
         });
         if (d.day && d.day.date === today() && d.day.newN > (ST.day.newN || 0)) {
           ST.day.newN = d.day.newN; changed = true;
+        }
+        // revlog 两边取并集（at+cid 去重并按时间排序）：磁盘那份是全量，本地只补它没有的
+        const diskRev = Array.isArray(d.rev) ? d.rev : [];
+        if (diskRev.length) {
+          const mine = Array.isArray(ST.rev) ? ST.rev : [];
+          const seen = {};
+          const all = [];
+          mine.concat(diskRev).forEach(function (r) {
+            if (!Array.isArray(r) || !r.length) return;
+            const k = r[1] + '@' + r[0];
+            if (seen[k]) return;
+            seen[k] = 1; all.push(r);
+          });
+          all.sort(function (a, b) { return a[0] - b[0]; });
+          if (all.length !== mine.length) changed = true;
+          ST.rev = all.slice(-REV_MAX);
         }
         if (changed) { saveLocal(); if (typeof syncChip === 'function') syncChip(); }
       })
@@ -154,34 +183,45 @@
         ].filter(Boolean),
         quote: quote,
       }));
+
+      /* 问答卡：跨多句的一问一答。正面是问题一句话，背面在渲染时取区间原文 */
+      if (en.type === 'qa') {
+        const end = (at.siEnd != null) ? at.siEnd : si;
+        pool.push(Object.assign({}, base, {
+          id: en.key + '#qa', kind: 'qa', front: word,
+          siEnd: end, back: [],
+        }));
+      }
     });
     return pool;
   }
 
   /* ---------- 排程 ---------- */
+  /* 写一行 revlog。评分 g 是 0–3，存进去转成 Anki 的 1–4。 */
+  function logRev(cid, g, ivlBefore, ivlAfter, elapsedMs, type, at) {
+    if (!Array.isArray(ST.rev)) ST.rev = [];
+    const ms = Math.min(CAP_MS, Math.max(0, Math.round(elapsedMs || 0)));
+    ST.rev.push([at || Date.now(), cid, g + 1, ivlAfter, ivlBefore, ms, type]);
+    if (ST.rev.length > REV_MAX) ST.rev = ST.rev.slice(ST.rev.length - REV_MAX);
+  }
+
   function stOf(card) {
     let c = ST.cards[card.id];
-    if (!c) { c = ST.cards[card.id] = { due: 0, ivl: 0, ease: 2.5, reps: 0, lapses: 0 }; }
+    if (!c) { c = ST.cards[card.id] = FSRS.newCard(); return c; }
+    if (!c.state) { c = ST.cards[card.id] = FSRS.fromLegacy(c); }   // 旧 SM-2 卡迁到 FSRS
     return c;
   }
 
-  function grade(card, g) {
+  function grade(card, g, elapsedMs) {
     const c = stOf(card);
     const now = Date.now();
-    c.reps++;
-    if (g === 0) {
-      c.lapses++;
-      c.ease = Math.max(1.3, c.ease - 0.2);
-      c.ivl = 0;
-      c.due = now + 10 * 60000;
-    } else {
-      if (c.reps <= 1) c.ivl = (g === 3 ? 2 : 1);
-      else if (g === 1) c.ivl = Math.max(1, Math.round(c.ivl * 0.5));
-      else if (g === 2) c.ivl = Math.max(1, Math.round(c.ivl * c.ease));
-      else c.ivl = Math.max(2, Math.round(c.ivl * c.ease * 1.4));
-      c.ease = Math.min(3, Math.max(1.3, c.ease + (g === 3 ? 0.1 : g === 2 ? 0 : -0.15)));
-      c.due = now + c.ivl * DAY;
-    }
+    const before = { ivl: c.ivl, reps: c.reps, state: c.state };
+    const next = FSRS.review(c, g + 1, now);          // g 是 0–3，FSRS 要 1–4
+    Object.keys(next).forEach(function (k) { c[k] = next[k]; });
+    /* revlog 的 type 照 Anki：这张卡这次是从哪个阶段答的
+       0 学新卡 / 1 重学 / 2 复习 */
+    const type = before.state === 'review' ? 2 : (before.state === 'relearn' ? 1 : 0);
+    logRev(card.id, g, before.ivl, c.ivl, elapsedMs, type, now);
     saveState();
   }
 
@@ -214,7 +254,7 @@
   function todayCards() {
     const p = buildPool();
     return dueReview(p).concat(newQueue(p)).map(function (c) {
-      return { id: c.id, ch: c.ch, si: c.si, word: c.word, kind: c.kind };
+      return { id: c.id, ch: c.ch, si: c.si, siEnd: c.siEnd, word: c.word, kind: c.kind };
     });
   }
 
@@ -225,7 +265,12 @@
     hydrate();
   }
 
-  window.HPCards = { todayCards: todayCards, setContext: setContext };
+  /* 复习记录只读副本，给统计面板 / 导出用；列名见 REV_COLS */
+  function revlog() {
+    return { cols: REV_COLS.slice(), rows: (Array.isArray(ST.rev) ? ST.rev : []).slice() };
+  }
+
+  window.HPCards = { todayCards: todayCards, setContext: setContext, revlog: revlog };
 
   function counts(pool) {
     const rev = dueReview(pool).length;
@@ -241,6 +286,7 @@
   let flipped = false;
   let open = false;
   let resumed = false;          // 关过窗口但队列还没走完：点胶囊就是接着做
+  let shownAt = 0;              // 这张卡是什么时候亮出来的（算 elapsedMs 用）
 
   function buildUi() {
     const wrap = document.createElement('div');
@@ -327,6 +373,7 @@
     if (!c) return finish();
     const s = stOf(c);
     flipped = false;
+    shownAt = Date.now();
     el.grades.classList.add('hidden');
     el.acts.classList.add('hidden');
     el.count.textContent = '新 ' + Math.max(0, NEW_PER_DAY - ST.day.newN) + ' · 复习 ' + dueReview(pool).length +
@@ -338,7 +385,13 @@
       '<div class="card-back hidden" id="cardBack"></div>';
     el.hint.textContent = '空格 翻面 · 1–4 打分 · Esc 退出';
     const back = el.body.querySelector('#cardBack');
-    back.innerHTML = c.back.map(function (b) {
+    let backRows = c.back;
+    if (c.kind === 'qa') {
+      const txt = (typeof window.__hpCardSegText === 'function')
+        ? window.__hpCardSegText(c.ch, c.si, c.siEnd) : '';
+      backRows = [{ h: '回答', t: txt || '（区间原文还没读到，回原文听一遍）' }];
+    }
+    back.innerHTML = backRows.map(function (b) {
       return '<div class="cb-row"><span class="cb-h">' + HPMd.esc(b.h) + '</span>' +
         '<div class="cb-t">' + HPMd.toHtml(b.t) + '</div></div>';
     }).join('');
@@ -349,7 +402,7 @@
         const b = document.createElement('button');
         b.className = 'cact';
         b.dataset.mode = m;
-        b.textContent = m === 'say' ? '🔊 朗读这句' : '回到原文';
+        b.textContent = m === 'say' ? (c.kind === 'qa' ? '🔊 朗读回答' : '🔊 朗读这句') : '回到原文';
         b.addEventListener('click', function () { jump(c, m); });
         el.acts.appendChild(b);
       });
@@ -370,7 +423,7 @@
   function jump(c, mode) {
     if (!window.__hpCardJump) return;
     if (mode === 'jump') close();
-    window.__hpCardJump(c.ch, c.si, mode);
+    window.__hpCardJump(c.ch, c.si, mode, c.siEnd);
   }
 
   function gradeCurrent(g) {
@@ -378,7 +431,7 @@
     if (!c || !flipped) return;
     const s = stOf(c);
     if (s.reps === 0) ST.day.newN++;          // 这张算今天的新卡
-    grade(c, g);
+    grade(c, g, shownAt ? Date.now() - shownAt : 0);
     idx++;
     syncChip();
     render();
