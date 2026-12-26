@@ -34,7 +34,7 @@ fi
 # 只在 ground truth 里做：目录里必须有 sync_public.sh，而且自己不能就是公开目录。
 # 任何一步失败都只警告、不拦启动——离线、没网、GitHub 挂了，也照样能听书。
 sync_public_quiet() {
-  local pub="${PUBLIC:-$HOME/Desktop/echo-read}"
+  local pub="${PUBLIC:-$HOME/Desktop/echo_read_public}"
   [ "${NO_SYNC:-0}" = "1" ] && return 0
   [ -f sync_public.sh ] || return 0
   [ -d "$pub" ] || return 0

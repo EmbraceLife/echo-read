@@ -322,3 +322,28 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **验收**：无头 Chrome + CDP（8881 临时服务）实测：清单点 q03 → 聚焦条出现、从第 30 句播、区间内按 → 不退出；合成一条 2 句短问答 → 读完自动停（未往下走）、`⟲` 2.8s 重读一遍停、循环 3 遍 6.5s 三遍后停、停在末尾按空格 / 点「继续往下读」/ 越过尾句按 → 均退出聚焦并从下一句接着播、Esc 先关清单再退聚焦、非聚焦时「循环 3 遍」仍是「本句循环 3 遍」；`qa.json` 测试后复原为 41 条、无 `qa.prev.json` 残留、8881 已停；`node --check` 通过。
 - **文档**：README 第十四节补「问答聚焦」条目与 `←/→/L/Esc` 说明。
 - **待确认**：`W` 键位仍待用户点头；聚焦时点词卡播区间内单句会保留聚焦（播完该句即停，不扩成整组），如需改为直接退出聚焦再说。
+
+---
+
+## 阶段 28 · 聚焦小条可点开编辑 + 回答总结改成「一句话回答 + 展开说明」
+
+在阶段 27 的问答聚焦模式上补两个细节：
+
+- **聚焦小条可点编辑**：`#qaFocusText` 从 `<span>` 改成按钮（悬停有底色和删除线高亮），旁边加一个「✎ 编辑」按钮（`#qaFocusEdit`）；两者点击都调 `openFocusEditor()` → `HPQa.openEditor(S.focus.ch, S.focus.id)`。`S.focus` 多存一个 `id`；`HPQa` 新增 `changed(item)` 钩子，编辑面板里改标题时聚焦小条上的标题实时刷新（`onInput` / 保存新建都调）。小条浮在顶上，正文滚多远都能点。
+- **回答总结两段式**：`qa.json` 每条改成 `a` = 一句话回答（卡片背面第一行、最精辟那一句，越短越好）+ `explain` = 展开说明（Markdown 分点，可选）。41 条全部重写：每条的 `a` 从原来的总结里提炼成一句话，`explain` 保留原来的解释要点并整理顺序（先解释这句话，再补整体背景）。`js/qa.js` 的 `normAnswer()` 兼容旧数据：只有多行 `a` 没有 `explain` 时，第一行去列表符和加粗记号当 `a`，其余挪进 `explain`。
+- **编辑面板 / 渲染视图**：编辑面板「回答总结」拆成「一句话回答」（单行 `#qaCore`，加粗、自动压成一行）和「展开说明」（`#qaExplain` 多行）；渲染视图最上面单独放大加粗显示一句话回答（`#qaViewCore`，17px/700），展开说明按 Markdown 列表排在下面（为空时隐藏）。
+- **验收**：无头 Chrome + CDP（8881 临时服务）：清单点 q01 → 聚焦小条出现；点小条文字 → 编辑面板打开且字段正确（`a=它是闹钟，不是老师。`、`explain` 3 条）；点「渲染 Markdown」→ 一句话回答单独显示、展开说明 3 个 li、核心改字后展开清空即隐藏；改标题 → 小条标题实时同步；Esc 关面板聚焦仍在；点「✎ 编辑」能再次打开；磁盘 `qa.json` 同步写入；测试后把 `qa.json` 复原成 41 条干净版、无 `qa.prev.json`、8881 已停；`node --check js/app.js`、`js/qa.js` 通过。
+- **文档**：README 第十四节更新 JSON 示例、`a/explain` 字段说明、编辑面板字段与聚焦小条点击说明。
+- **待办**：ch01 / ch03 还没标问答；`W` 键位待确认。
+
+---
+
+## 阶段 29 · 两个目录改名，彻底分开：开发版 `echo_read` vs 公开镜像 `echo_read_public`
+
+之前本地开发目录叫 `hp_english_learning`、公开镜像叫 `~/Desktop/echo-read`，一个跟应用名 EchoRead 对不上，另一个和开发版只差一个下划线/短横，人和 AI 都容易混。统一改名：
+
+- `~/Desktop/bpl_web_apps/hp_english_learning` → `~/Desktop/bpl_web_apps/echo_read`（开发版 / ground truth / 8793 服务根目录；和 `health_butler`、`video_to_anki` 一样 snake_case）
+- `~/Desktop/echo-read` → `~/Desktop/echo_read_public`（公开镜像，GitHub 仓库与 Pages 地址仍是 `EmbraceLife/echo-read`，git remote 不变）
+- 同步更新的引用：`video_to_anki/serve.py` 的 `READER`（第 4 步登记落点，不改必坏）、`video_to_anki/{index.html,frames.html,README.md,prompts/…}` 说明、`advent_of_code/review.html` 及 dist 副本的 FSRS 同源注释、`echo_read/{serve.py,start.sh,sync_public.sh,README.md}`、公开镜像 `start.sh` 默认 `PUBLIC`、`echo_read_public/PROGRESS_LOG.md`。
+- 本地 README 第十六节补了「两个目录的名字对照」表：`bpl_web_apps/echo_read` = 开发版（全部私人数据，8793 跑它）；`~/Desktop/echo_read_public` = 公开镜像（白名单代码 + sample）。
+- 验证：`video_to_anki` 导入后 `READER` 指向 `…/echo_read` 且存在；8793 从新目录重启（`python3 serve.py 8793 .`），`/`、`qa.json`、`ch02.sentences.json`、`/api/qa` 全 200；`bash sync_public.sh --check` 默认 `PUBLIC` 能解析到 `~/Desktop/echo_read_public`；`bash -n`、`py_compile` 通过。依赖端口而非目录的 localStorage（注释 / 设置 / 问答备份）不受影响。

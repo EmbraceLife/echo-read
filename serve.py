@@ -12,7 +12,7 @@
 用法：
     python3 serve.py 8793 .          # 只给本机用（绑 127.0.0.1）
     LAN=1 python3 serve.py 8793 .    # 给同一个 Wi-Fi 下的手机 / pad 用（绑 0.0.0.0）
-    python3 serve.py 8793 ~/Desktop/bpl_web_apps/hp_english_learning
+    python3 serve.py 8793 ~/Desktop/bpl_web_apps/echo_read
 """
 import os
 import re
