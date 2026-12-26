@@ -235,3 +235,90 @@ audio/<来源>/<书>/     chNN.mp3
 ## 阶段 20 · 第二份视频入库：Frontier Model 2026 Interview
 
 Jeremy 的第二段视频（44 分 47 秒，596 个碎片）按同一套三级目录归位：带时间戳的原始转写存进 `raw/chapter1.json`，`build_data.py` 粘成 551 句写进 `ch01.sentences.json`，音频统一改名 `ch01.mp3`，并补上空的 `notes.json` / `corrections.json`，登记进 `sources.json`。新目录和 Anki 那段结构完全对齐，前端三级下拉、分桶注释与卡片都不用改。
+
+---
+
+## 阶段 21 · 第三份内容：Anki 入门手册 · 单人朗读问答版
+
+76 问一问一答的单人朗读稿（80 分 27 秒，原始 1301 个碎片）也按同一套结构入库：`anki-guide-solo.mp3` 改名 `ch01.mp3`，`anki-guide-solo.json` 移进 `raw/chapter1.json`，补空的 `notes.json` / `corrections.json`，登记进 `sources.json` 的 jeremy 来源。
+
+转写原本只到 01:17:50，但音频有 01:20:27。用 ffmpeg 分段测音量确认尾巴 157 秒是真的人声（-17.9 ~ -20.1 dB，非静音），再用 MacWhisper 的命令行 `mw transcribe` 补转 4668 秒之后这段，按词时间戳切回 52 句追加进 `raw/chapter1.json`（碎片 1301 → 1353）。重跑 `build_data.py` 得 1217 句，末句结束 4827.22 秒，与音频 4827.82 秒对齐，收尾落在 "The other half is in your hands."，是完整结尾。
+
+至此 jeremy 名下四套内容结构完全一致：`index.json` + `chNN.sentences.json` + `notes.json` + `corrections.json` + `raw/`，三级下拉直接可读，注释、卡片进度按目录分桶互不串台。
+
+---
+
+## 阶段 22 · 第四套内容：Dragon Masters #6 · Flight of the Moon Dragon
+
+这一本是整本一条 mp3（42:46）+ 一份带章节标记的转写，和前面几套「一段音频一章」不同，按书来处理：
+
+- 命名统一：`audio/dragonMaster/book6/…` 和 `data/dragonMaster/book6/…` 里的长哈希文件名，收进 `dragonmaster/dm06/`，母本两个文件进 `raw/`（`full.mp3` + `full.json`）。
+- 切章：转写里 15 处 `Chapter N` 标记当章边界，ffmpeg 按 `-ss 起点 -t 长度` 重编码出 `ch01–ch15.mp3`（24 kHz 单声道，和原音一致），每章碎片时间戳减去本章起点写成 `raw/chapterN.json`，逐章跑 `build_data.py`，共 775 句。
+- 章名以朗读底稿为准（`book2voice/dragon_master/read_scripts/06`）：第 4 章原来没有标题，底稿是 `WATI, LOOK OUT!`，一并补上。
+- 听错词：拿底稿逐词比对，登记 30 条进 `corrections.json`（Rory→Rori、Anna→Ana、Haru/Hiru/Hiro/Hero→Heru、Beau→Bo、Wadi/Waddy/Watty→Wati、Zara→Zera、Terek→Tarek、Worms→Worm、Dragonstone→Dragon Stone、Dragonmasters→Dragon Masters 等），套表后 163 句被改写、无残留；raw 和句子文件都不动。
+- 注册：`sources.json` 新增来源 `dragonmaster`（书 `dragonmaster/dm06`），排在 HP 后面，两本都是整本书。
+
+---
+
+## 阶段 23 · DM #1（官方有声书）并入
+
+`video_to_anki/library/bilibili/dm01-official/` 里的官方盘（1:01:40，192k 立体声，同一目录还有 248 MB 的 mp4）转出 mp3 + 转写后，按 `dm06` 的路子并入网站：
+
+- 母本 `full.mp3` + `full.json` 进 `data/dragonmaster/dm01/raw/`，转写 964 碎片、16 处 `Chapter N` 标记。
+- 按标记切 16 章（ch01 从 0 秒起，把开头的书名 / 出版信息一起算进第 1 章），重编码 44.1 kHz 立体声 128k，共 66 MB，`ch01–ch16.mp3`；每章碎片时间戳减本章起点后逐章跑 `build_data.py`，得 961 句。
+- 章名照 `book2voice/dragon_master/read_scripts/01` 的底稿（`To the Castle!` … `Just the Beginning`）。
+- 校正表 19 条：Rory→Rori、Anna→Ana、Beau→Bo、Capri/Kefri→Kepri、Brachen→Bracken、Worms→Worm、Dragonstone/dragon stone/dragon master 等一律按底稿大写分写；套表后 122 句被改写、无残留。
+- 注册：`sources.json` 的 `dragonmaster` 名下两本并列，dm01 在前，标题标「官方版」。
+
+---
+
+## 阶段 24 · DM #5（The New Dragon Master）
+
+`audio/dragonmaster/dm05/` 那条约 43:40 的整本朗读（`mai2-1flash-speed0-8-…`）和同名转写，按 dm06 的路子并入：
+
+- 母本 `full.mp3` + `full.json` 进 `raw/`，转写 825 碎片、末句 43:39.64 与音频 43:39.98 对齐。
+- 15 处 `Chapter N` 标记切 15 章（24 kHz 单声道 48k），逐章跑 `build_data.py`，共 821 句；章名照 `book2voice/dragon_master/read_scripts/05` 底稿。
+- 校正 24 条：Rory→Rori、Anna→Ana、Beau→Bo、Zara→Zera、Wadi→Wati、Rowland→Roland、Haru→Heru、Wormsgum's→Worm's、Goodbye→Good-bye、Dragonstone/dragon stone/dragon master 等按底稿大写分写；套表后 147 句被改写、无残留。
+- 注册进 `sources.json` 的 `dragonmaster`（dm01 / dm05 / dm06 三本并列）。
+- 顺带把 `audio/` 与 `data/` 下的 `dragonMaster` 真正改名成小写 `dragonmaster`（macOS 大小写不敏感，之前 `mv A a` 实际没改成；现在两步 mv 才落地），避免将来放到大小写敏感的文件系统上路径对不上。
+
+---
+
+## 阶段 25 · Anki 入门问答 V2 并入（一个主题下三个版本段）
+
+Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1` 45:08、`…v2-part2` 42:18），各自带一份转写。旧的那条 80:27 留着，于是同一个主题下有三段：
+
+- `audio/jeremy/anki-guide-qa/ch01.mp3` = V1 旧版完整录音（原样不动）
+- `ch02.mp3` = V2 上半，`ch03.mp3` = V2 下半（长哈希名改掉）
+- 转写归到 `raw/chapter1–3.json`（chapter2/3 即 v2-part1/2 原文），逐段跑 `tools/build_data.py` 得 650 / 665 句，加上 ch01 的 1217 句
+- `index.json` 三段标题：Version 1 · 旧版（完整录音）/ Version 2 上 · 上半部分 / Version 2 下 · 下半部分
+- 三段都是 24 kHz 单声道 52k、时长与末句时间戳对齐；听接缝验过 part1 结尾那句是完整句（转写文件末尾丢标点，`corrections.json` 补一个句号），part2 从新问题起
+- 结论：V2 与 V1 开头结尾同一句、V2 总共长约 7 分钟，属同稿加料重录
+
+---
+
+## 阶段 26 · 每章问答清单（开卡前的问答整理）+ Anki Guide QA 第 2 章全量 41 组
+
+做卡之前先把每章「问题 → 回答」找出来、标起止、写一句中文提示与总结；这一轮不接复习队列、不生成卡片。
+
+- **重断句 ch02**：V2 上半原来 650 句（问答交界被 ASR 并成一句）。拿英文朗读稿 82 个段落（41 问 × 问段 + 答段）和 `raw/chapter2.json` 741 碎片做词级对齐，逐段用 `build_data.merge` 重断句，得 **657 句**；`index.json` count 与 `sources.json` 备注同步改 657。
+- **qa.json**：新增 `data/jeremy/anki-guide-qa/qa.json`，按章分组（`chapters["2"].items`），每条 `{id, si, siEnd, title, q, a}`。第 2 章 41 组全量落盘：`si/siEnd` = Q 段首句 → A 段末句（q01 0–11 … q41 634–656，题与题首尾严格相接），`title` 一句话中文提示、`q` 中文问题、`a` 中文大白话总结（Markdown，来源中文手册 Q1–Q41 对照 V2 脚本）。
+- **前端 `js/qa.js`（新增）**：右侧 slide in/out 清单（按章渲染、底栏「问答清单 N」/ `W` 开合、悬停正文对应句亮起、点条目跳到起点句并开播）；正文起点挂「问」、终点挂「答」，点标签开编辑面板（底部 sheet，与词卡同套 Markdown 渲染，`⌘/Ctrl+回车` 渲染、`Esc` 关、输入自动防抖存盘、两下确认删除）；`Q` / `1` 标完一对起止句自动弹出新建草稿，点保存才进清单。快捷键 `W` 原为空闲键，与现键位表无冲突。
+- **写盘**：`serve.py` 新增 `GET/POST /api/qa?book=`（同 notes / srs 的白名单、原子写、`.prev.json` 留上一版）；`js/app.js` 换书时读 `index.json.qa`（缺省 `data/<book>/qa.json`），换章通知清单；旧 `#qaPanel` 草稿 / notes `qa` 存卡流程退休（一个章只能一对且不持久）。
+- **验收**：无头 Chrome + CDP 走通清单开合、点条跳句、点答标签开面板、Markdown 渲染（li/strong）、改标题自动写盘与保存按钮、删除两下确认、Q+→+1 新建 → 42 条 → 删除回 41 条；无控制台报错。`index.json` 增 `qa` 字段；README 增「十四、每章问答清单」。
+- **待办**：ch01（V1）与 ch03（V2 下）还没标问答；`W` 键位待用户确认；面板编辑依赖重启过的新 `serve.py`（旧 8793 进程不认 `/api/qa`）。
+
+---
+
+## 阶段 27 · 问答聚焦模式（点一条问答 = 只读这一组，读完自动停）
+
+在阶段 26 的「每章问答清单」之上，把「点一条就顺着读下去」改成专注一组问答的播放模式。仍不接复习队列、不生成卡片。
+
+- **聚焦状态**：`js/app.js` 新增 `S.focus = { ch, from, to, title }`，清单 `HOOKS.jump(it)` 改传整条 item → `focusQa(it)`：跳到 `si` 句开播、套区间边界 `S.only = {from, to}`；读到 `siEnd` 句尾（提前 0.12s）自动暂停并提示「问答读完，自动停住 · ▶ 或 → 接着往下读」，不往下一题走；顶栏下方出现 `#qaFocusBar` 小横条「问答聚焦 · 标题（第 X–Y 句）· 读完自动停」+「继续往下读 ▶」+ ✕。
+- **循环键覆盖**：`⟲`（`repeatCurrent`）与「循环 3 遍」（`loopSentence(3)`，含 `L` 键）在聚焦时都转给 `playFocus(1|3)`，整组问答重读 1 遍 / 连读 3 遍后停在终点句并留在聚焦里；未聚焦时行为不变（单句重读 / 本句连听 3 遍）。
+- **退出聚焦，继续往下读**（三条路）：① 停在末尾按 `空格` / `▶` / `→` → `continueAfterFocus()` 跳到 `to+1` 开播；② 按 `Esc`（在关面板链条里排在关清单之后）→ `clearFocus()` 取消循环与边界，播放不停，从当前位置照常往下读；③ 点小横条「继续往下读 ▶」。中途按 `→` 在区间内走仍会读到终点句停住（`goTo` 聚焦内会重新套上边界）；`→` 越过终点句、或播放头兜底越过终点句 → 自动 `clearFocus({quiet:true})`。
+- **其它清聚焦入口**：换章 / 换书 / 开复习台 / 定时播放 / 听读（`startTMR`、`startPL`、`startListen`、`openVariant`、`loadChapter`）。
+- **顺手修**：单句边界停下时只有“停的是问答区间”才弹「问答读完」，点单词停一句不再误报；循环收尾只在带 `rangeTimes`（问答循环）时才报「这个问答循环 N 遍结束」。
+- **验收**：无头 Chrome + CDP（8881 临时服务）实测：清单点 q03 → 聚焦条出现、从第 30 句播、区间内按 → 不退出；合成一条 2 句短问答 → 读完自动停（未往下走）、`⟲` 2.8s 重读一遍停、循环 3 遍 6.5s 三遍后停、停在末尾按空格 / 点「继续往下读」/ 越过尾句按 → 均退出聚焦并从下一句接着播、Esc 先关清单再退聚焦、非聚焦时「循环 3 遍」仍是「本句循环 3 遍」；`qa.json` 测试后复原为 41 条、无 `qa.prev.json` 残留、8881 已停；`node --check` 通过。
+- **文档**：README 第十四节补「问答聚焦」条目与 `←/→/L/Esc` 说明。
+- **待确认**：`W` 键位仍待用户点头；聚焦时点词卡播区间内单句会保留聚焦（播完该句即停，不扩成整组），如需改为直接退出聚焦再说。

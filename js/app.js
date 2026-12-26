@@ -81,15 +81,12 @@
     plBar: document.getElementById('plBar'),
     plText: document.getElementById('plText'),
     plStop: document.getElementById('plStop'),
+    qaFocusBar: document.getElementById('qaFocusBar'),
+    qaFocusText: document.getElementById('qaFocusText'),
+    qaFocusNext: document.getElementById('qaFocusNext'),
+    qaFocusExit: document.getElementById('qaFocusExit'),
     helpBtn: document.getElementById('helpBtn'),
     keysPanel: document.getElementById('keysPanel'),
-    qaPanel: document.getElementById('qaPanel'),
-    qaQuestion: document.getElementById('qaQuestion'),
-    qaSummary: document.getElementById('qaSummary'),
-    qaMeta: document.getElementById('qaMeta'),
-    qaSave: document.getElementById('qaSave'),
-    qaCancel: document.getElementById('qaCancel'),
-    qaClose: document.getElementById('qaClose'),
     toast: document.getElementById('toast'),
     hint: document.getElementById('hint')
   };
@@ -134,6 +131,7 @@
     hlCycle: false,       // 每句换一种颜色
     marks: { base: null, front: null },  // 基准线 / 前锋线：{ch,si}，各只留一条
     qa: { q: null, a: null },           // 问答卡草稿：q=问题/起点句，a=回答/终点句，{ch,si}
+    focus: null,                        // 问答聚焦：{ch, from, to, title}，只播这一段，播到终点句尾自动停
     actSi: null           // 正在哪一行上悬停（给 Ctrl + 悬停的小按钮用）
   };
 
@@ -346,8 +344,13 @@
         const wantSrc = qs.get('src');
         const last = (wantSrc && S.sources.some(function (x) { return x.id === wantSrc; })) ? wantSrc
                    : (localStorage.getItem('hp-last-src') || S.sources[0].id);
-        /* ?book=&variant= 用来直开某个版本（也方便截图验收） */
-        selectSource(last, { book: qs.get('book'), variant: qs.get('variant') });
+        /* ?book=&variant=&chapter= 用来直开某个版本 / 章节（也方便截图验收） */
+        const wantCh = parseInt(qs.get('chapter') || '', 10);
+        selectSource(last, {
+          book: qs.get('book'),
+          variant: qs.get('variant'),
+          chapter: isFinite(wantCh) ? wantCh : null
+        });
       })
       .catch(function (e) {
         console.error(e);
@@ -419,8 +422,10 @@
     BOOK = null;
     PL.list = []; PL.i = 0; PL.running = false;
     el.plBar.classList.add('hidden');
+    clearFocus({ quiet: true });
     HPStore.setContext(dataId, 'data/' + dataId + '/notes.json');
     if (window.HPCards) window.HPCards.setContext(dataId);
+    if (window.HPQa) window.HPQa.setContext(dataId, 'data/' + dataId + '/qa.json');
 
     const idxPath = (v && v.index) || book.index;
     fetch(idxPath, { cache: 'no-cache' })
@@ -428,11 +433,15 @@
       .then(function (idx) {
         S.index = idx;
         buildChapterSelect();
+        if (window.HPQa) window.HPQa.setContext(dataId, idx.qa || ('data/' + dataId + '/qa.json'));
         loadCorrections(function () {
           HPStore.hydrate(function () {
             corrAliasMigrate();
             const lastCh = parseInt(localStorage.getItem('hp-last-ch:' + dataId) || '1', 10) || 1;
-            loadChapter((opts && opts.chapter != null) ? opts.chapter : lastCh);
+            const startCh = (opts && opts.chapter != null) ? opts.chapter : lastCh;
+            // 问答清单跟这一章一起读（读不到就走空清单，不拖慢正文）
+            if (window.HPQa) window.HPQa.load(function () { loadChapter(startCh); });
+            else loadChapter(startCh);
           });
         });
       })
@@ -491,8 +500,11 @@
         doc.segments.forEach(function (seg) { seg.text = corrApply(seg.text, n); });
         S.ch = doc;
         S.hi = 0; S.ws = null; S.loop = null; S.sel = null; S.only = null;
+        S.focus = null;
+        updateFocusBar();
         S.touched = false; S.pending = null;
         rebuildIndex();
+        if (window.HPQa) window.HPQa.onChapter(n);   // 右侧问答清单跟着换到这一章
 
         audio.src = doc.meta.audio;
         audio.playbackRate = S.rate;
@@ -686,20 +698,33 @@
   function markTagFor(si) {
     if (!S.ch) return null;
     const ch = S.ch.meta.chapter;
-    const hits = [];
+    const marks = [];
     ['base', 'front'].forEach(function (kind) {
       const m = markAt(kind);
-      if (m && m.ch === ch && m.si === si) hits.push(kind);
+      if (m && m.ch === ch && m.si === si) marks.push({ kind: kind });
     });
+    // 已经存进 qa.json 的问答：起点挂「问」、终点挂「答」，点一下打开编辑面板
+    if (window.HPQa) {
+      window.HPQa.tagsAt(ch, si).forEach(function (h) { marks.push({ kind: h.kind, id: h.id }); });
+    }
+    // 还没保存的草稿（刚按了 Q 或 1，等另一头）
     const qa = S.qa || {};
-    if (qa.q && qa.q.ch === ch && qa.q.si === si) hits.push('qaq');
-    if (qa.a && qa.a.ch === ch && qa.a.si === si) hits.push('qaa');
-    if (!hits.length) return null;
+    if (qa.q && qa.q.ch === ch && qa.q.si === si) marks.push({ kind: 'qaq' });
+    if (qa.a && qa.a.ch === ch && qa.a.si === si) marks.push({ kind: 'qaa' });
+    if (!marks.length) return null;
     const wrap = document.createDocumentFragment();
-    hits.forEach(function (kind) {
+    marks.forEach(function (m) {
+      const kind = m.kind;
       const tag = document.createElement('span');
-      tag.className = 'line-tag ' + kind;
-      tag.textContent = kind === 'qaq' ? '问' : kind === 'qaa' ? '答' : MARK_DEF[kind].label;
+      if (m.id) {
+        tag.className = 'line-tag ' + (kind === 'q' ? 'qaq' : 'qaa') + ' qa-click';
+        tag.textContent = kind === 'q' ? '问' : '答';
+        tag.dataset.qa = m.id;
+        tag.title = kind === 'q' ? '问题的第一句 · 点一下编辑这个问答' : '回答的最后一句 · 点一下编辑这个问答';
+      } else {
+        tag.className = 'line-tag ' + kind;
+        tag.textContent = kind === 'qaq' ? '问' : kind === 'qaa' ? '答' : MARK_DEF[kind].label;
+      }
       wrap.appendChild(tag);
     });
     wrap.appendChild(document.createTextNode(' '));
@@ -739,54 +764,23 @@
     }
   }
 
-  /* ---------- 问答卡：起点 / 终点标记 ---------- */
-  function qaSegText(si) {
-    const seg = S.ch && S.ch.segments[si];
-    return seg ? seg.text : '';
-  }
-
+  /* ---------- 问答起止句标记 ----------
+     按 Q 标问题开头、按 1 标回答结尾；两头齐了就把草稿交给 qa.js 的编辑面板（js/qa.js），
+     存进 qa.json 之后正文里的「问」「答」标签就一直是可点的。 */
   function setQaMark(which, si) {
     if (!S.ch || si == null) return;
     if (si >= S.ch.segments.length) return;
+    if (!window.HPQa) return;
     S.qa[which] = { ch: S.ch.meta.chapter, si: si };
     renderWindow(true);
     toast(which === 'q' ? '第 ' + (si + 1) + ' 句标成了问题开头（Q）' : '第 ' + (si + 1) + ' 句标成了回答结尾（1）');
     if (S.qa.q && S.qa.a) {
       if (S.qa.a.si < S.qa.q.si) { toast('回答结尾要在问题开头之后，再标一次'); return; }
-      openQaPanel();
+      const q = S.qa.q, a = S.qa.a;
+      S.qa = { q: null, a: null };
+      renderWindow(true);
+      window.HPQa.openNew(q.ch, q.si, a.si);
     }
-  }
-
-  function qaKey() {
-    const q = S.qa.q, a = S.qa.a;
-    return 'q:' + q.ch + ':' + q.si + ':' + a.si;
-  }
-
-  function openQaPanel() {
-    const q = S.qa.q, a = S.qa.a;
-    const entry = HPStore.getEntry(qaKey());
-    el.qaMeta.textContent = '第 ' + q.ch + ' 章 · 第 ' + (q.si + 1) + ' 句 → 第 ' + (a.si + 1) + ' 句';
-    el.qaQuestion.value = entry ? (entry.display || '') : qaSegText(q.si);
-    el.qaSummary.value = entry ? (entry.note || '') : '';
-    el.qaPanel.classList.remove('hidden');
-    setTimeout(function () { try { el.qaQuestion.focus(); } catch (e) {} }, 200);
-  }
-
-  function closeQaPanel() { el.qaPanel.classList.add('hidden'); }
-
-  function commitQa() {
-    const q = S.qa.q, a = S.qa.a;
-    if (!q || !a) return;
-    const question = el.qaQuestion.value.trim() || qaSegText(q.si);
-    const summary = el.qaSummary.value.trim();
-    HPStore.upsert(qaKey(), {
-      type: 'qa', kind: '问答', display: question, note: summary,
-      at: { ch: q.ch, si: q.si, siEnd: a.si }
-    });
-    S.qa = { q: null, a: null };
-    closeQaPanel();
-    refreshAfterNoteChange();
-    toast('问答卡已存好');
   }
 
   /* 播一段区间：从 from 句播到 to 句，到 to 句尾暂停，不往下走 */
@@ -863,7 +857,14 @@
     el.playBtn.textContent = '▶';
   }
 
-  function toggle() { S.playing ? pause() : play(); }
+  function toggle() {
+    if (S.playing) { pause(); return; }
+    // 问答聚焦：停在问答末尾再按播放 = 离开这一组问答，接着往下读
+    if (S.focus && atFocusEnd()) { continueAfterFocus(); return; }
+    // 中途暂停后接着播：把「只播到问答末尾就停」的边界重新套上
+    if (S.focus && !S.loop && S.only === null) S.only = { from: S.focus.from, to: S.focus.to };
+    play();
+  }
 
   let rafId = null;
   function startLoop() {
@@ -891,7 +892,12 @@
         S.only = null;              // 循环收尾了，单句边界也一并撤掉
         audio.currentTime = Math.max(0, L.b - 0.05);
         pause();
-        toast('循环结束');
+        if (S.focus && L.rangeTimes) {
+          // 问答聚焦里循环若干遍收尾：人还留在这一组问答上，下次点 ⟲ 或「循环 3 遍」还是读它
+          toast('这个问答循环 ' + L.rangeTimes + ' 遍结束 · 按 ▶ 或 → 接着往下读');
+        } else {
+          toast('循环结束');
+        }
       }
     }
 
@@ -900,9 +906,11 @@
       const onlyIdx = (typeof S.only === 'object') ? S.only.to : S.only;
       const segOnly = S.ch.segments[onlyIdx];
       if (segOnly && audio.currentTime >= segOnly.end - 0.12) {
+        const wasRange = (typeof S.only === 'object');   // 区间（问答）还是单句（点词 / 单句重听）
         audio.currentTime = Math.max(0, segOnly.end - 0.06);
         S.only = null;
         pause();
+        if (S.focus && wasRange) toast('问答读完，自动停住 · ▶ 或 → 接着往下读');
       }
     }
 
@@ -929,7 +937,10 @@
       }
     } else {
       const hi = idxAt(audio.currentTime);
-      if (hi !== S.hi) { S.hi = hi; renderWindow(false); }
+      if (hi !== S.hi) {
+        S.hi = hi; renderWindow(false);
+        if (S.focus && hi > S.focus.to) clearFocus({ quiet: true });   // 兜底：越过终点句就退出聚焦
+      }
     }
 
     el.timecode.textContent =
@@ -948,8 +959,14 @@
     opts = opts || {};
     if (PL.running && !opts.keepPL) endPL('', { pause: false });   // 手动跳句 = 退出复习播放
     i = clamp(i, 0, S.ch.segments.length - 1);
+    // 问答聚焦：跳到区间外 = 离开这组问答，自动退出聚焦（按 → 过了尾句就照常往下读）
+    if (S.focus && (S.focus.ch !== S.ch.meta.chapter || i < S.focus.from || i > S.focus.to)) {
+      clearFocus({ quiet: true });
+    }
     S.loop = null;              // 任何跳转都清掉循环，否则会被拽回去
     S.only = null;              // 单句边界同理，跳走就不该再管上一句什么时候结束
+    // 问答聚焦里在区间内跳来跳去（← / →）：把“读到终点句就停”的边界重新套上
+    if (S.focus) S.only = { from: S.focus.from, to: S.focus.to };
     S.hi = i;
     S.ws = null;
 
@@ -969,6 +986,8 @@
 
   function nextSentence() {
     if (TMR.on) stopTMR('手动跳句，定时播放已取消');
+    // 问答聚焦：已经停在终点句上再按 → = 离开这组问答、接着往下读（和按 ▶ 一样）
+    if (S.focus && atFocusEnd()) { continueAfterFocus(); return; }
     goTo(S.hi + 1);
   }
 
@@ -980,7 +999,10 @@
     else goTo(S.hi - 1);
   }
 
-  function repeatCurrent() { goTo(S.hi, { play: true }); }
+  function repeatCurrent() {
+    if (S.focus) { playFocus(1); return; }        // 问答聚焦时：整组问答重读 1 遍再停
+    goTo(S.hi, { play: true });
+  }
 
   /* ==================== 定时播放 / 黑屏 ====================
      从当前这句的开头起，按【媒体时间】听 N 分钟（1–60），重复 R 轮；
@@ -1020,6 +1042,7 @@
   function startTMR() {
     if (!S.ch) { toast('这一章还没加载完，等一下'); return; }
     if (PL.running) endPL('', { pause: false });
+    clearFocus({ quiet: true });
     S.loop = null; S.only = null;
 
     const min = clampDur(el.durIn.value);
@@ -1116,7 +1139,95 @@
   }
   function toggleBlack() { setBlack(el.blackout.classList.contains('hidden')); }
 
+  /* ---------- 问答聚焦：从问答清单点一条进来，只读这一组问答 ----------
+     状态 S.focus = { ch, from, to, title }：
+       · 从 from 句读到 to 句尾自动停住，不往后读；
+       · ⟲ 重读 / 循环 3 遍 改成“整组问答重读 1 遍 / 循环 3 遍再停”；
+       · 跳出 [from, to]（按 → 过了尾句、点别处、换章…）就自动退出，照常往下读；
+       · 停在末尾时按 ▶（空格）或 → 也等于退出聚焦、接着往下读；
+       · 中间随时可按 Esc 或顶部小条的「继续往下读」退出。 */
+  function updateFocusBar() {
+    if (!el.qaFocusBar) return;
+    const f = S.focus;
+    el.qaFocusBar.classList.toggle('hidden', !f);
+    if (!f) return;
+    el.qaFocusText.textContent = '问答聚焦 · ' + (f.title || '这组问答') +
+      '（第 ' + (f.from + 1) + '–' + (f.to + 1) + ' 句）· 读完自动停';
+  }
+
+  function clearFocus(opts) {
+    if (!S.focus) return;
+    S.focus = null;
+    S.loop = null;
+    S.only = null;
+    updateFocusBar();
+    if (!(opts && opts.quiet)) toast('已退出问答聚焦，照常往下读');
+  }
+
+  /* 播放头是不是已经到 / 过了这组问答的结尾 */
+  function atFocusEnd() {
+    if (!S.focus || !S.ch) return false;
+    const segB = S.ch.segments[S.focus.to];
+    if (!segB) return true;
+    return S.hi > S.focus.to || (audio.currentTime || 0) >= segB.end - 0.12;
+  }
+
+  /* 从问答清单（或编辑面板的「从问句开始播」）点进来：聚焦这一组，读完自动停 */
+  function focusQa(it) {
+    if (!S.ch || !it) return;
+    const n = S.ch.segments.length;
+    const from = clamp(Number(it.si), 0, n - 1);
+    let to = (it.siEnd == null) ? from : Number(it.siEnd);
+    if (!isFinite(from) || !isFinite(to)) return;
+    to = clamp(to, from, n - 1);
+    if (TMR.on) stopTMR('去听问答，定时播放已取消', { quiet: true });
+    if (PL.running) endPL('', { pause: false });
+    S.focus = { ch: S.ch.meta.chapter, from: from, to: to, title: it.title || it.q || '' };
+    updateFocusBar();
+    goTo(from, { play: true });        // from 在区间内 → goTo 不会把聚焦清掉
+    S.only = { from: from, to: to };
+    if (!S.playing) play();
+    toast('聚焦这组问答（第 ' + (from + 1) + '–' + (to + 1) + ' 句）· 读完自动停，⟲ 和「循环 3 遍」都针对它');
+  }
+
+  /* 聚焦里重读：times = 1 → 从头读一遍就停；times = 3 → 循环 3 遍再停 */
+  function playFocus(times) {
+    const f = S.focus;
+    if (!f || !S.ch || S.ch.meta.chapter !== f.ch) { clearFocus({ quiet: true }); return; }
+    const segA = S.ch.segments[f.from], segB = S.ch.segments[f.to];
+    if (!segA || !segB) { clearFocus({ quiet: true }); return; }
+    goTo(f.from, { play: true });      // goTo 会先清掉旧的循环 / 边界，这里再重新套
+    S.only = { from: f.from, to: f.to };
+    S.loop = null;
+    if (times > 1) {
+      S.loop = {
+        a: Math.max(0, segA.start - 0.05), b: segB.end,
+        left: times, rangeTimes: times
+      };
+      audio.currentTime = S.loop.a;
+      S.pending = { t: audio.currentTime, segStart: segA.start };
+    }
+    if (!S.playing) play();
+    toast(times > 1 ? ('这组问答循环 ' + times + ' 遍') : '重读这组问答');
+  }
+
+  /* 退出聚焦并接着往下读：从问答尾句的下一句开始播 */
+  function continueAfterFocus() {
+    const f = S.focus;
+    if (!f || !S.ch) { clearFocus({ quiet: true }); return; }
+    const next = f.to + 1;
+    clearFocus({ quiet: true });
+    if (next < S.ch.segments.length) {
+      goTo(next, { play: true });
+      toast('已退出问答聚焦，接着往下读');
+    } else {
+      pause();
+      toast('这一章读完了');
+    }
+  }
+
   function loopSentence(times) {
+    if (S.focus) { playFocus(times); return; }     // 问答聚焦时：循环的是整组问答
     const seg = S.ch.segments[S.hi];
     S.loop = { a: Math.max(0, seg.start - 0.05), b: seg.end, left: times };
     audio.currentTime = S.loop.a;
@@ -1161,6 +1272,15 @@
   });
 
   window.addEventListener('pointercancel', function () { press = null; });
+
+  /* 点正文里的「问」「答」标签 → 打开这个问答的编辑面板（跟点生词开词卡一个路子） */
+  el.stage.addEventListener('click', function (e) {
+    const tag = e.target.closest ? e.target.closest('.line-tag.qa-click') : null;
+    if (!tag || !S.ch || !window.HPQa) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.HPQa.openEditor(S.ch.meta.chapter, tag.dataset.qa);
+  });
 
   /* 进入「标记短语」模式：点第一个词，再点最后一个词 */
   function beginMark() {
@@ -2097,6 +2217,7 @@
     ensureBook(function (bk) {
       if (!bk) { toast('索引还没建好，等一秒再点'); return; }
       if (TMR.on) stopTMR(null, { quiet: true });
+      clearFocus({ quiet: true });
       const list = expandContext(items);
       if (!list.length) { toast('这些卡片没有可播的句子'); return; }
       PL.list = list;
@@ -2115,6 +2236,7 @@
   function startPL(mode) {
     if (!BOOK) { toast('索引还没建好，等一秒再点'); return; }
     if (TMR.on) stopTMR(null, { quiet: true });
+    clearFocus({ quiet: true });
     let list = plBuild();
     if (!list.length) { toast('这个筛选下没有可播放的句子'); return; }
 
@@ -2237,6 +2359,8 @@
     el.prevBtn.addEventListener('click', prevSentence);
     el.repeatBtn.addEventListener('click', repeatCurrent);
     el.loop3Btn.addEventListener('click', function () { loopSentence(3); });
+    if (el.qaFocusNext) el.qaFocusNext.addEventListener('click', continueAfterFocus);
+    if (el.qaFocusExit) el.qaFocusExit.addEventListener('click', function () { clearFocus(); });
 
     // 长按左右箭头 → 连续跳（每 120ms 一句）
     [[el.prevBtn, -1], [el.nextBtn, 1]].forEach(function (pair) {
@@ -2328,12 +2452,6 @@
     el.pbEach.addEventListener('click', function () { startPL('each'); });
     el.plStop.addEventListener('click', function () { endPL('已停止复习播放'); });
     el.sheetClose.addEventListener('click', closeSheet);
-    el.qaClose.addEventListener('click', closeQaPanel);
-    el.qaCancel.addEventListener('click', function () { S.qa = { q: null, a: null }; closeQaPanel(); renderWindow(true); });
-    el.qaSave.addEventListener('click', commitQa);
-    el.qaQuestion.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); commitQa(); }
-    });
     el.actRender.addEventListener('click', renderSheet);
     el.actEdit.addEventListener('click', function () {
       setSheetMode('edit');
@@ -2480,6 +2598,15 @@
       e.preventDefault();
       showActs(line);
     });
+
+    /* 问答清单（js/qa.js）要的几个出口：跳句并开播 / 标签变了重画 / 小提示 */
+    if (window.HPQa) {
+      window.HPQa.setHooks({
+        jump: function (it) { focusQa(it); },   // 问答清单点一条 → 聚焦这组问答，读完自动停
+        rerender: function () { renderWindow(true); },
+        toast: function (msg, ms) { toast(msg, ms); }
+      });
+    }
     window.addEventListener('keyup', function (e) {
       if (e.key !== 'Control' && e.key !== 'Meta') return;
       if (el.lineActs.matches(':hover')) return;   // 手已经在按钮上了，别收
@@ -2592,9 +2719,10 @@
     window.addEventListener('keydown', function (e) {
       const tag = (e.target && e.target.tagName) || '';
 
-      // ⌘/Ctrl + Enter：词卡里的“渲染”
+      // ⌘/Ctrl + Enter：词卡 / 问答面板里的“渲染”
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         if (!el.sheet.classList.contains('hidden')) { e.preventDefault(); renderSheet(); }
+        else if (window.HPQa && window.HPQa.isEditorOpen()) { e.preventDefault(); window.HPQa.renderMarkdown(); }
         return;
       }
 
@@ -2605,7 +2733,10 @@
         if (!el.lineActs.classList.contains('hidden')) { hideActs(); return; }
       if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }
         if (!el.sheet.classList.contains('hidden')) { closeSheet(); return; }
-        if (!el.qaPanel.classList.contains('hidden')) { closeQaPanel(); S.qa = { q: null, a: null }; renderWindow(true); return; }
+        if (window.HPQa && window.HPQa.isEditorOpen()) { window.HPQa.closeEditor(); S.qa = { q: null, a: null }; renderWindow(true); return; }
+        if (window.HPQa && window.HPQa.isListOpen()) { window.HPQa.closeList(); return; }
+        if (S.focus) { clearFocus(); return; }
+        if ((S.qa && (S.qa.q || S.qa.a))) { S.qa = { q: null, a: null }; renderWindow(true); return; }
         if (PL.running) { endPL('已停止复习播放'); return; }
         if (!el.book.classList.contains('hidden')) { closeBook(); return; }
         if (!el.panel.classList.contains('hidden')) { closePanel(); return; }

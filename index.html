@@ -62,17 +62,27 @@
   <button id="plStop" class="chip icon" aria-label="停止复习播放">✕ 停止</button>
 </div>
 
+<!-- 问答聚焦小条：从问答清单点选一条后出现；读完自动停，这里可以退出、接着往下读 -->
+<div id="qaFocusBar" class="plbar qa-focus-bar hidden">
+  <span id="qaFocusText" class="small"></span>
+  <span class="qa-focus-actions">
+    <button id="qaFocusNext" class="chip" title="退出问答聚焦，从下一句接着往下读（停在末尾时按 ▶ 或 → 也一样）">继续往下读 ▶</button>
+    <button id="qaFocusExit" class="chip icon" aria-label="退出问答聚焦" title="退出问答聚焦（Esc）">✕</button>
+  </span>
+</div>
+
 <main id="stage" aria-live="polite"></main>
 
 <footer id="bottom">
   <button id="prevBtn" class="nav" aria-label="上一句">◀</button>
-  <button id="repeatBtn" class="nav" aria-label="重读本句">⟲</button>
+  <button id="repeatBtn" class="nav" aria-label="重读本句" title="重读本句（问答聚焦时 = 重读整组问答一遍）">⟲</button>
   <button id="playBtn" class="play" aria-label="播放/暂停">▶</button>
   <button id="nextBtn" class="nav" aria-label="下一句">▶</button>
 
   <div class="subbar">
-    <button id="loop3Btn" class="chip">循环 3 遍</button>
+    <button id="loop3Btn" class="chip" title="本句循环 3 遍（问答聚焦时 = 整组问答循环 3 遍）">循环 3 遍</button>
     <button id="bookBtn" class="chip">复习台</button>
+    <button id="qaListBtn" class="chip" title="打开 / 关闭本章问答清单（W）">问答清单</button>
     <button id="markBtn" class="chip">标记短语</button>
     <span id="stats" class="dim tiny"></span>
   </div>
@@ -114,23 +124,60 @@
   </div>
 </div>
 
-<div id="qaPanel" class="sheet hidden">
+<!-- 问答编辑面板：点正文里的「问」/「答」标签，或 Ctrl/⌘ 悬停用 Q / 1 标出新问答后弹出 -->
+<div id="qaPanel" class="sheet qa-sheet hidden">
   <div class="sheet-head">
     <div>
-      <div class="sheet-word">问答卡</div>
+      <div class="sheet-word" id="qaHead">问答</div>
       <div id="qaMeta" class="dim tiny"></div>
     </div>
     <button id="qaClose" class="chip icon" aria-label="关闭">✕</button>
   </div>
-  <label class="qa-label dim tiny">问题（卡片正面）</label>
-  <input id="qaQuestion" type="text" placeholder="一句话把这个问题写清楚；留空就用起点句原文">
-  <label class="qa-label dim tiny">大白话总结（可选，贴 Markdown）</label>
-  <textarea id="qaSummary" rows="4" placeholder="把整段回答压成更好记的复述；留空就用起点到终点的原文"></textarea>
-  <div class="sheet-actions">
-    <button id="qaSave" class="chip">存成问答卡</button>
-    <button id="qaCancel" class="chip">取消</button>
+
+  <div id="qaEdit">
+    <label class="qa-label dim tiny" for="qaTitle">一句话提示（右侧清单里显示的那一行）</label>
+    <input id="qaTitle" type="text" placeholder="例如：15 张是天花板不是目标，第一周从 5 张起">
+    <label class="qa-label dim tiny" for="qaQuestion">问题（卡片正面，支持 Markdown）</label>
+    <textarea id="qaQuestion" rows="2" placeholder="用一句清楚的中文把这个问题写出来"></textarea>
+    <label class="qa-label dim tiny" for="qaSummary">回答总结（卡片背面，支持 Markdown）</label>
+    <textarea id="qaSummary" rows="6" placeholder="用大白话把回答总结成几条；⌘/Ctrl + 回车 渲染成排版"></textarea>
+  </div>
+
+  <div id="qaView" class="hidden">
+    <div class="qa-view-block">
+      <div class="qa-view-label dim tiny">一句话提示</div>
+      <div id="qaViewTitle" class="qa-view-title"></div>
+    </div>
+    <div class="qa-view-block">
+      <div class="qa-view-label dim tiny">问题（卡片正面）</div>
+      <div id="qaViewQ" class="md md-pane qa-view-body"></div>
+    </div>
+    <div class="qa-view-block">
+      <div class="qa-view-label dim tiny">回答总结（卡片背面）</div>
+      <div id="qaViewA" class="md md-pane qa-view-body"></div>
+    </div>
+  </div>
+
+  <div class="sheet-actions qa-actions">
+    <button id="qaRender" class="chip">渲染 Markdown</button>
+    <button id="qaEditBtn" class="chip hidden">编辑</button>
+    <button id="qaSave" class="chip">保存</button>
+    <button id="qaPlay" class="chip">▶ 从问句开始播</button>
+    <button id="qaDel" class="chip danger hidden">删除这条问答</button>
   </div>
 </div>
+
+<!-- 问答清单：从右边滑出，列出本章标好的所有问答；点一条就跳到起点句开始播 -->
+<aside id="qaList" class="qa-list" aria-label="本章问答清单" aria-hidden="true">
+  <div class="qa-list-head">
+    <div>
+      <div class="qa-list-title">本章问答</div>
+      <div id="qaListMeta" class="dim tiny"></div>
+    </div>
+    <button id="qaListClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <div id="qaListBody" class="qa-list-body"></div>
+</aside>
 
 <!-- 设置 -->
 <div id="panel" class="panel hidden">
@@ -225,15 +272,17 @@
   <div class="keys-row"><span class="kbd">→</span><span class="desc">下一句</span></div>
   <div class="keys-row"><span class="kbd">←</span><span class="desc">上一句</span></div>
   <div class="keys-row"><span class="kbd">空格</span><span class="desc">播放 / 暂停</span></div>
-  <div class="keys-row"><span class="kbd">L</span><span class="desc">本句循环 3 遍</span></div>
-  <div class="keys-row"><span class="kbd">Esc</span><span class="desc">关闭当前面板 / 词卡</span></div>
+  <div class="keys-row"><span class="kbd">L</span><span class="desc">本句循环 3 遍（问答聚焦时 = 整组问答循环 3 遍）</span></div>
+  <div class="keys-row"><span class="kbd">⟲</span><span class="desc">重读本句（问答聚焦时 = 重读整组问答一遍，读完自动停）</span></div>
+  <div class="keys-row"><span class="kbd">Esc</span><span class="desc">关闭当前面板 / 词卡；也会退出问答聚焦</span></div>
   <div class="keys-row"><span class="kbd">⌘/Ctrl + 回车</span><span class="desc">词卡里渲染 Markdown</span></div>
-  <div class="keys-row"><span class="kbd">Ctrl/⌘ + 点句子</span><span class="desc">冒出「基准线 / 前锋线」两个小按钮</span></div>
+  <div class="keys-row"><span class="kbd">Ctrl/⌘ + 点句子</span><span class="desc">冒出「基准线 / 前锋线 / 问 / 答」四个小按钮</span></div>
   <div class="keys-row"><span class="kbd">S</span><span class="desc">打开 / 关闭设置（⌘ , 也行）</span></div>
   <div class="keys-row"><span class="kbd">R</span><span class="desc">打开 / 关闭复习台</span></div>
   <div class="keys-row"><span class="kbd">P</span><span class="desc">标记短语（再按 P 取消）</span></div>
-  <div class="keys-row"><span class="kbd">Q</span><span class="desc">把当前句标成问答卡的问题开头</span></div>
-  <div class="keys-row"><span class="kbd">1</span><span class="desc">把当前句标成回答结尾（问答卡）</span></div>
+  <div class="keys-row"><span class="kbd">Q</span><span class="desc">把当前句标成问答的问题开头</span></div>
+  <div class="keys-row"><span class="kbd">1</span><span class="desc">把当前句标成回答结尾（自动弹出问答编辑面板）</span></div>
+  <div class="keys-row"><span class="kbd">W</span><span class="desc">打开 / 关闭右侧的问答清单（本章问答列表）</span></div>
   <div class="keys-row"><span class="kbd">按住 ◀ ▶</span><span class="desc">连续跳句</span></div>
   <p class="keys-note dim tiny">在搜索框 / 文本框里打字时，方向键和空格不触发上面的快捷键。</p>
 </div>
@@ -253,8 +302,11 @@
 <script src="js/text.js"></script>
 <script src="js/md.js"></script>
 <script src="js/store.js"></script>
+<script src="js/qa.js"></script>
 <script src="js/app.js"></script>
 <script src="js/fsrs.js"></script>
 <script src="js/cards.js"></script>
+
+</script>
 </body>
 </html>

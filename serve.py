@@ -79,10 +79,14 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         self._sent = None
         parsed = urlparse(self.path)
-        if parsed.path.rstrip("/") == "/api/srs":
+        ep = parsed.path.rstrip("/")
+        if ep in ("/api/qa", "/api/srs"):
             book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
             if not book:
                 return self._reply_json(400, {"ok": False, "error": "bad book"})
+            if ep == "/api/qa":
+                qa_path, _ = self._book_path("qa", book)
+                return self._reply_json(200, self._read_qa(qa_path))
             srs_path, _ = self._book_path("srs", book)
             return self._reply_json(200, self._read_doc(srs_path, "cards"))
         rng = self.headers.get("Range")
@@ -154,7 +158,7 @@ class Handler(SimpleHTTPRequestHandler):
         return raw
 
     def _book_path(self, kind, book):
-        """kind: notes / srs → (当前文件, 上一版备份文件)，都落在 data/<book>/ 下。"""
+        """kind: notes / srs / qa → (当前文件, 上一版备份文件)，都落在 data/<book>/ 下。"""
         d = os.path.join(ROOT, "data", *book.split("/"))
         return os.path.join(d, kind + ".json"), os.path.join(d, kind + ".prev.json")
 
@@ -175,6 +179,17 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:
             pass
         return {"v": 1, key: {}, "updatedAt": None} if key == "cards" else {"v": 1, "updatedAt": None, "entries": {}}
+
+    def _read_qa(self, path):
+        """问答清单（每章一份）：{v, updatedAt, chapters: {"2": {title, items:[{id,si,siEnd,title,q,a}]}}}。"""
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+            if isinstance(doc, dict) and isinstance(doc.get("chapters"), dict):
+                return doc
+        except Exception:
+            pass
+        return {"v": 1, "updatedAt": None, "chapters": {}}
 
     def _write_json(self, path, prev, doc):
         d = os.path.dirname(path)
@@ -197,7 +212,7 @@ class Handler(SimpleHTTPRequestHandler):
         self._sent = None
         parsed = urlparse(self.path)
         ep = parsed.path.rstrip("/")
-        if ep not in ("/api/notes", "/api/srs"):
+        if ep not in ("/api/notes", "/api/srs", "/api/qa"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
 
         book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
@@ -219,11 +234,16 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e:
             return self._reply_json(400, {"ok": False, "error": "bad json: %s" % e})
 
-        kind = "notes" if ep == "/api/notes" else "srs"
+        kind = {"/api/notes": "notes", "/api/srs": "srs", "/api/qa": "qa"}[ep]
         if kind == "notes":
             if not isinstance(doc, dict) or not isinstance(doc.get("entries"), dict):
                 return self._reply_json(400, {"ok": False, "error": "need {entries:{}}"})
             todo = ("entries", len(doc["entries"]))
+        elif kind == "qa":
+            if not isinstance(doc, dict) or not isinstance(doc.get("chapters"), dict):
+                return self._reply_json(400, {"ok": False, "error": "need {chapters:{}}"})
+            doc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            todo = ("chapters", len(doc["chapters"]))
         else:
             if not isinstance(doc, dict) or not isinstance(doc.get("cards"), dict):
                 return self._reply_json(400, {"ok": False, "error": "need {cards:{}}"})

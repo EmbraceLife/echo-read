@@ -32,8 +32,14 @@ const HPMd = (function () {
     s = esc(s)
       // 作者手写的 <br> / <br/> / <br />：先转义成纯文本，行内处理完再放行
       .replace(/&lt;br\s*\/?&gt;/gi, '\u0001')
-      // 图片：本地不放图片文件，降级成一行文字说明
-      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<i>[图] $1</i>')
+      // 图片：只认站内相对路径（配图放在 data/<book>/images/ 下），外链和怪协议一律降级成文字
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (m, alt, src) {
+        const ok = /^(?:\.\/)?(?:data|images|assets)\//.test(src) || /^https?:\/\//.test(src);
+        if (!ok) return '<i>[图] ' + alt + '</i>';
+        return '<a class="md-img-link" href="' + src + '" target="_blank" rel="noopener">' +
+          '<img class="md-img" src="' + src + '" alt="' + alt + '" loading="lazy">' +
+          '</a>';
+      })
       .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
