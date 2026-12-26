@@ -62,10 +62,11 @@
   <button id="plStop" class="chip icon" aria-label="停止复习播放">✕ 停止</button>
 </div>
 
-<!-- 问答聚焦小条：从问答清单点选一条后出现；读完自动停，这里可以退出、接着往下读 -->
+<!-- 问答聚焦小条：从问答清单点选一条后出现；读完自动停，这里可以退出、接着往下读；点文字或「✎ 编辑」打开编辑面板 -->
 <div id="qaFocusBar" class="plbar qa-focus-bar hidden">
-  <span id="qaFocusText" class="small"></span>
+  <button id="qaFocusText" type="button" class="small" title="点这里打开这组问答的编辑面板（改标题 / 问题 / 回答）"></button>
   <span class="qa-focus-actions">
+    <button id="qaFocusEdit" class="chip" title="打开这组问答的编辑面板">✎ 编辑</button>
     <button id="qaFocusNext" class="chip" title="退出问答聚焦，从下一句接着往下读（停在末尾时按 ▶ 或 → 也一样）">继续往下读 ▶</button>
     <button id="qaFocusExit" class="chip icon" aria-label="退出问答聚焦" title="退出问答聚焦（Esc）">✕</button>
   </span>
@@ -139,8 +140,12 @@
     <input id="qaTitle" type="text" placeholder="例如：15 张是天花板不是目标，第一周从 5 张起">
     <label class="qa-label dim tiny" for="qaQuestion">问题（卡片正面，支持 Markdown）</label>
     <textarea id="qaQuestion" rows="2" placeholder="用一句清楚的中文把这个问题写出来"></textarea>
-    <label class="qa-label dim tiny" for="qaSummary">回答总结（卡片背面，支持 Markdown）</label>
-    <textarea id="qaSummary" rows="6" placeholder="用大白话把回答总结成几条；⌘/Ctrl + 回车 渲染成排版"></textarea>
+    <div class="qa-answer-block">
+      <label class="qa-label dim tiny" for="qaCore">一句话回答（回答总结的第一行：最精辟的那一句，越短越好，纯文本）</label>
+      <input id="qaCore" type="text" placeholder="例如：它是闹钟，不是老师">
+      <label class="qa-label dim tiny" for="qaExplain">展开说明（可选：分几行解释上面那句，支持 Markdown）</label>
+      <textarea id="qaExplain" rows="5" placeholder="- 闹钟不会让你懂数学，但没有闹钟，你会错过所有该复习的时刻&#10;- 再往下展开说清楚；⌘/Ctrl + 回车 渲染成排版"></textarea>
+    </div>
   </div>
 
   <div id="qaView" class="hidden">
@@ -153,8 +158,11 @@
       <div id="qaViewQ" class="md md-pane qa-view-body"></div>
     </div>
     <div class="qa-view-block">
-      <div class="qa-view-label dim tiny">回答总结（卡片背面）</div>
-      <div id="qaViewA" class="md md-pane qa-view-body"></div>
+      <div class="qa-view-label dim tiny">回答总结（卡片背面：一句话回答 + 展开说明）</div>
+      <div class="qa-view-answer">
+        <div id="qaViewCore" class="qa-view-core"></div>
+        <div id="qaViewExplain" class="md md-pane qa-view-body qa-view-explain"></div>
+      </div>
     </div>
   </div>
 
@@ -251,8 +259,10 @@
       <input id="bookSearch" type="search" placeholder="搜词、搜句子（全书正文一起搜；多个词用空格，如 good for）" autocomplete="off">
       <div class="book-modes">
         <button id="bookMode" class="chip" aria-pressed="false">Keyword 精确</button>
+        <select id="bookModel" class="chip book-model hidden" aria-label="自然语言搜索模型" title="自然语言搜索用哪个决策模型"></select>
         <span id="bookModeHint" class="dim tiny">子串命中：缺一个字母就搜不到</span>
       </div>
+      <div id="bookNlBox" class="book-nl-box hidden"></div>
     </div>
     <div id="bookFilters" class="filters"></div>
     <div class="book-play">

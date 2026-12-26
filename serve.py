@@ -22,6 +22,8 @@ import shutil
 import time
 import mimetypes
 from urllib.parse import urlparse, parse_qs
+from urllib.request import Request as UrlRequest, urlopen as urlopen_req
+from urllib.error import HTTPError as UrlHTTPError
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 mimetypes.add_type("audio/mpeg", ".mp3")
@@ -208,12 +210,65 @@ class Handler(SimpleHTTPRequestHandler):
                 pass
             raise e
 
+    def _handle_bailian_decision(self, body):
+        """本地转发到阿里云百炼 decision-model；Key 与业务空间 ID 可来自请求头或环境变量。"""
+        key = (self.headers.get("X-Bailian-Key") or os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("BAILIAN_API_KEY") or "").strip()
+        workspace = (self.headers.get("X-Bailian-Workspace") or os.environ.get("BAILIAN_WORKSPACE_ID") or os.environ.get("DASHSCOPE_WORKSPACE_ID") or "").strip()
+        if not key:
+            return self._reply_json(401, {"error": {"message": "缺少百炼 API Key"}})
+        if not workspace or not re.match(r"^[A-Za-z0-9_-]+$", workspace):
+            return self._reply_json(400, {"error": {"message": "缺少或写错了百炼业务空间 ID（WorkspaceId）"}})
+        state = body.get("state") if isinstance(body, dict) else None
+        questions = body.get("questions") if isinstance(body, dict) else None
+        if state is None or not isinstance(questions, dict) or not questions:
+            return self._reply_json(400, {"error": {"message": "缺少 state 或 questions"}})
+        payload = {
+            "model": str(body.get("model") or "decision-model"),
+            "state": state,
+            "questions": questions,
+        }
+        url = "https://%s.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone" % workspace
+        req = UrlRequest(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Authorization": "Bearer %s" % key, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen_req(req, timeout=60) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+                return self._reply_json(200, json.loads(raw))
+        except UrlHTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            try:
+                err = json.loads(raw)
+            except Exception:
+                err = {"error": {"message": raw[:300] or ("HTTP %d" % e.code)}}
+            return self._reply_json(e.code, err)
+        except Exception as e:
+            if "Hostname mismatch" in str(e) or "CERTIFICATE_VERIFY_FAILED" in str(e):
+                return self._reply_json(400, {"error": {"message": "业务空间 ID 可能写错了（WorkspaceId），请从百炼控制台重新复制"}})
+            return self._reply_json(502, {"error": {"message": "百炼请求失败：%s" % e}})
+
     def do_POST(self):
         self._sent = None
         parsed = urlparse(self.path)
         ep = parsed.path.rstrip("/")
-        if ep not in ("/api/notes", "/api/srs", "/api/qa"):
+        if ep not in ("/api/notes", "/api/srs", "/api/qa", "/api/bailian-decision"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
+
+        if ep == "/api/bailian-decision":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._reply_json(411, {"ok": False, "error": "need Content-Length"})
+            if length <= 0 or length > self.MAX_BODY:
+                return self._reply_json(413, {"ok": False, "error": "empty or too large body"})
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception as e:
+                return self._reply_json(400, {"ok": False, "error": "bad json: %s" % e})
+            return self._handle_bailian_decision(body)
 
         book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
         if not book:
