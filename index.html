@@ -84,10 +84,63 @@
     <button id="loop3Btn" class="chip" title="本句循环 3 遍（问答聚焦时 = 整组问答循环 3 遍）">循环 3 遍</button>
     <button id="bookBtn" class="chip">复习台</button>
     <button id="qaListBtn" class="chip" title="打开 / 关闭本章问答清单（W）">问答清单</button>
+    <button id="pasteBtn" class="chip" title="粘贴一段文字，一键用 Edge TTS 合成语音和逐句时间轴（需要联网）">📋 粘贴生成</button>
+    <button id="draftDelBtn" class="chip danger hidden" title="删除当前打开的这条粘贴草稿（音频和句子数据一起删掉，不能恢复）">🗑 删除这条草稿</button>
     <button id="markBtn" class="chip">标记短语</button>
     <span id="stats" class="dim tiny"></span>
   </div>
 </footer>
+
+<!-- 粘贴生成：把文字贴进来，一键用 Edge TTS 合成 MP3 + 句级时间轴（需要联网） -->
+<div id="pasteSheet" class="sheet paste-sheet hidden" role="dialog" aria-label="粘贴生成朗读">
+  <div class="sheet-head">
+    <div>
+      <div class="sheet-word">粘贴生成朗读</div>
+      <div class="dim tiny">把豆包的回答（或任何文字）贴进来，用 Edge TTS 合成 MP3 和逐句时间轴。需要联网；Markdown 符号会自动去掉。</div>
+    </div>
+    <button id="pasteClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <textarea id="pasteText" rows="7" placeholder="把要听的内容粘贴到这里……&#10;⌘/Ctrl + 回车 直接生成"></textarea>
+  <div class="paste-row">
+    <label class="dim tiny" for="pasteTitle">标题（可选）</label>
+    <input id="pasteTitle" type="text" placeholder="留空就用第一行文字当标题">
+  </div>
+  <div class="paste-opts">
+    <label><span class="dim tiny">音色</span>
+      <select id="pasteVoice">
+        <option value="auto">自动（中文=晓晓 / 英文=Aria）</option>
+        <optgroup label="中文">
+          <option value="zh-CN-XiaoxiaoNeural">晓晓 · 女声 · 温和</option>
+          <option value="zh-CN-YunxiNeural">云希 · 男声 · 阳光</option>
+          <option value="zh-CN-XiaoyiNeural">晓伊 · 女声 · 活泼</option>
+        </optgroup>
+        <optgroup label="英文">
+          <option value="en-US-AriaNeural">Aria · 女声 · 清晰</option>
+          <option value="en-US-GuyNeural">Guy · 男声 · 有力</option>
+          <option value="en-US-EmmaNeural">Emma · 女声 · 轻松</option>
+        </optgroup>
+      </select>
+    </label>
+    <label><span class="dim tiny">语速</span>
+      <select id="pasteRate">
+        <option value="0.8">0.8x</option>
+        <option value="0.9">0.9x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.1">1.1x</option>
+        <option value="1.2">1.2x</option>
+      </select>
+    </label>
+  </div>
+  <div id="pasteStatus" class="paste-status dim tiny hidden"></div>
+  <div class="sheet-actions paste-actions">
+    <button id="pasteGo" class="chip">▶ 生成并朗读</button>
+    <button id="pasteCancel" class="chip">取消</button>
+  </div>
+  <div id="pasteListWrap" class="paste-list-wrap hidden">
+    <div class="paste-list-head dim tiny">我的粘贴草稿（点「打开」继续听；不要了就删掉）</div>
+    <div id="pasteList" class="paste-list"></div>
+  </div>
+</div>
 
 <!-- 词卡 -->
 <div id="sheet" class="sheet hidden">

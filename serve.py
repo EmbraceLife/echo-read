@@ -19,6 +19,7 @@ import re
 import sys
 import json
 import shutil
+import subprocess
 import time
 import mimetypes
 from urllib.parse import urlparse, parse_qs
@@ -53,6 +54,18 @@ def lan_ip():
 
 CHUNK = 64 * 1024
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+# ---------- 粘贴生成（Edge TTS → MP3 + 句级时间轴） ----------
+# Edge TTS 的 Python 包装在 voice_sprout 用过的 py312 环境里；EchoRead 自己的
+# 服务进程只依赖标准库，所以合成用子进程跑 tools/paste_tts.py 完成。
+PASTE_PY_DEFAULT = "/Users/Natsume/mambaforge/envs/py312/bin/python3"
+PASTE_VOICES = {
+    "auto",
+    "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural", "zh-CN-XiaoyiNeural",
+    "en-US-AriaNeural", "en-US-GuyNeural", "en-US-EmmaNeural",
+}
+PASTE_MAX_CHARS = 30000          # 清洗前上限（清洗后 2 万字，防止一下贴一本书）
+PASTE_TIMEOUT = 900              # 秒；超长文本联网合成最多等 15 分钟
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -250,12 +263,184 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._reply_json(400, {"error": {"message": "业务空间 ID 可能写错了（WorkspaceId），请从百炼控制台重新复制"}})
             return self._reply_json(502, {"error": {"message": "百炼请求失败：%s" % e}})
 
+    # ---------- 粘贴生成：POST /api/paste、POST /api/paste-delete ----------
+    def _paste_python(self):
+        """找带 edge-tts 的解释器：环境变量 ECHO_PASTE_PY → 默认 py312 → 当前解释器。"""
+        cands = [os.environ.get("ECHO_PASTE_PY"), PASTE_PY_DEFAULT, shutil.which("python3.12")]
+        for c in cands:
+            if c and os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+        return sys.executable
+
+    def _read_json_body(self):
+        """读 JSON body；失败时已经把错误回给浏览器，返回 None。"""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._reply_json(411, {"ok": False, "error": "need Content-Length"})
+            return None
+        if length <= 0:
+            self._reply_json(411, {"ok": False, "error": "empty body"})
+            return None
+        if length > self.MAX_BODY:
+            self._reply_json(413, {"ok": False, "error": "body too large"})
+            return None
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception as e:
+            self._reply_json(400, {"ok": False, "error": "bad json: %s" % e})
+            return None
+
+    def _fmt_secs(self, sec):
+        try:
+            sec = int(round(float(sec or 0)))
+        except Exception:
+            sec = 0
+        return "%d:%02d" % (sec // 60, sec % 60)
+
+    def _handle_paste(self, body):
+        if not isinstance(body, dict):
+            return self._reply_json(400, {"ok": False, "error": "bad request"})
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return self._reply_json(400, {"ok": False, "error": "先粘贴一段文字。"})
+        if len(text) > PASTE_MAX_CHARS:
+            return self._reply_json(400, {"ok": False, "error": "文字太长了（上限约 2 万字），请分两段粘贴。"})
+        voice = str(body.get("voice") or "auto").strip()
+        if voice not in PASTE_VOICES:
+            voice = "auto"
+        try:
+            rate = float(body.get("rate") or 1.0)
+        except (TypeError, ValueError):
+            rate = 1.0
+        rate = max(0.5, min(1.5, round(rate, 2)))
+        title = str(body.get("title") or "").strip()[:80]
+
+        # 草稿编号：时间戳；同一秒撞了就加 -2、-3……
+        base = time.strftime("%Y%m%d-%H%M%S")
+        slug = base
+        n = 2
+        while (os.path.exists(os.path.join(ROOT, "data", "drafts", slug)) or
+               os.path.exists(os.path.join(ROOT, "audio", "drafts", slug + ".mp3"))):
+            slug = "%s-%d" % (base, n)
+            n += 1
+
+        script = os.path.join(ROOT, "tools", "paste_tts.py")
+        if not os.path.isfile(script):
+            return self._reply_json(500, {"ok": False, "error": "找不到 tools/paste_tts.py"})
+        cmd = [self._paste_python(), script, "--root", ROOT, "--slug", slug,
+               "--title", title, "--voice", voice, "--rate", str(rate)]
+        try:
+            proc = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=PASTE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return self._reply_json(504, {"ok": False, "error": "合成超时了（超过 15 分钟），请把文字拆短一点再试。"})
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "启动合成进程失败：%s" % e})
+
+        raw_out = (proc.stdout or b"").decode("utf-8", "replace").strip()
+        res = None
+        for line in reversed(raw_out.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    res = json.loads(line)
+                    break
+                except Exception:
+                    continue
+        if not isinstance(res, dict) or not res.get("ok"):
+            err = (res or {}).get("error") if isinstance(res, dict) else None
+            if not err:
+                tail = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+                err = (tail[-1] if tail else "合成程序没有返回结果（退出码 %s）" % proc.returncode)
+            return self._reply_json(500, {"ok": False, "error": err})
+
+        book_id = res.get("book")
+        if not self._safe_book(book_id) or not book_id.startswith("drafts/"):
+            return self._reply_json(500, {"ok": False, "error": "合成结果编号不合法"})
+        try:
+            self._register_draft(book_id, res.get("title") or "粘贴朗读",
+                                 res.get("count") or 0, res.get("duration") or 0)
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "登记到 sources.json 失败：%s" % e})
+        res["ok"] = True
+        res["source"] = "drafts"
+        return self._reply_json(200, res)
+
+    def _register_draft(self, book_id, title, count, duration):
+        """把新草稿登记进 data/sources.json 的「我的粘贴」来源；最新的排最前。"""
+        spath = os.path.join(ROOT, "data", "sources.json")
+        with open(spath, encoding="utf-8") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict):
+            doc = {"v": 1, "sources": []}
+        srcs = doc.setdefault("sources", [])
+        src = next((x for x in srcs if x.get("id") == "drafts"), None)
+        if src is None:
+            src = {"id": "drafts", "title": "我的粘贴", "kind": "course", "books": []}
+            srcs.append(src)
+        books = [b for b in (src.get("books") or []) if b.get("id") != book_id]
+        note = "Edge TTS 粘贴生成 · %s 句 · %s" % (count, self._fmt_secs(duration))
+        entry = {
+            "id": book_id,
+            "title": title,
+            "index": "data/%s/index.json" % book_id,
+            "note": note,
+        }
+        src["books"] = [entry] + books
+        self._write_json(spath, os.path.join(ROOT, "data", "sources.prev.json"), doc)
+
+    def _handle_paste_delete(self, body):
+        """删除一条粘贴草稿：只允许删 drafts/ 下的，文件和登记一起清掉。"""
+        if not isinstance(body, dict):
+            return self._reply_json(400, {"ok": False, "error": "bad request"})
+        book = self._safe_book(body.get("book"))
+        if not book or not book.startswith("drafts/") or "/" in book[len("drafts/"):]:
+            return self._reply_json(400, {"ok": False, "error": "只能删除「我的粘贴」里的草稿"})
+        slug = book.split("/", 1)[1]
+
+        spath = os.path.join(ROOT, "data", "sources.json")
+        try:
+            with open(spath, encoding="utf-8") as f:
+                doc = json.load(f)
+            srcs = doc.get("sources") if isinstance(doc, dict) else None
+            if isinstance(srcs, list):
+                src = next((x for x in srcs if isinstance(x, dict) and x.get("id") == "drafts"), None)
+                if src:
+                    kept = [b for b in (src.get("books") or []) if (b or {}).get("id") != book]
+                    src["books"] = kept
+                    if not kept:
+                        doc["sources"] = [x for x in srcs if x is not src]
+                self._write_json(spath, os.path.join(ROOT, "data", "sources.prev.json"), doc)
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "更新 sources.json 失败：%s" % e})
+
+        data_dir = os.path.join(ROOT, "data", "drafts", slug)
+        audio_path = os.path.join(ROOT, "audio", "drafts", slug + ".mp3")
+        try:
+            if os.path.isdir(data_dir):
+                shutil.rmtree(data_dir)
+            if os.path.isfile(audio_path):
+                os.remove(audio_path)
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "删文件失败：%s" % e})
+        return self._reply_json(200, {"ok": True, "book": book})
+
     def do_POST(self):
         self._sent = None
         parsed = urlparse(self.path)
         ep = parsed.path.rstrip("/")
-        if ep not in ("/api/notes", "/api/srs", "/api/qa", "/api/bailian-decision"):
+        if ep not in ("/api/notes", "/api/srs", "/api/qa", "/api/bailian-decision",
+                      "/api/paste", "/api/paste-delete"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
+
+        if ep in ("/api/paste", "/api/paste-delete"):
+            body = self._read_json_body()
+            if body is None:
+                return
+            if ep == "/api/paste":
+                return self._handle_paste(body)
+            return self._handle_paste_delete(body)
 
         if ep == "/api/bailian-decision":
             try:

@@ -88,6 +88,19 @@
     qaFocusEdit: document.getElementById('qaFocusEdit'),
     qaFocusNext: document.getElementById('qaFocusNext'),
     qaFocusExit: document.getElementById('qaFocusExit'),
+    pasteBtn: document.getElementById('pasteBtn'),
+    pasteSheet: document.getElementById('pasteSheet'),
+    pasteClose: document.getElementById('pasteClose'),
+    pasteText: document.getElementById('pasteText'),
+    pasteTitle: document.getElementById('pasteTitle'),
+    pasteVoice: document.getElementById('pasteVoice'),
+    pasteRate: document.getElementById('pasteRate'),
+    pasteStatus: document.getElementById('pasteStatus'),
+    pasteGo: document.getElementById('pasteGo'),
+    pasteCancel: document.getElementById('pasteCancel'),
+    pasteListWrap: document.getElementById('pasteListWrap'),
+    pasteList: document.getElementById('pasteList'),
+    draftDelBtn: document.getElementById('draftDelBtn'),
     helpBtn: document.getElementById('helpBtn'),
     keysPanel: document.getElementById('keysPanel'),
     toast: document.getElementById('toast'),
@@ -433,6 +446,8 @@
     el.setDark.checked = !!st.dark;
     audio.playbackRate = S.rate;
 
+    // 公开镜像（GitHub Pages）没有本地 /api/paste，粘贴生成按钮只在本地服务里出现
+    if (el.pasteBtn && /\.github\.io$/i.test(location.hostname)) el.pasteBtn.classList.add('hidden');
     // 先读注册表（来源 → 书/课 → 章），选好这套内容后再接校正表、注释、正文
     loadSources();
   }
@@ -460,6 +475,215 @@
       .catch(function (e) {
         console.error(e);
         el.stage.innerHTML = '<p class="dim">数据没加载出来。请用 start.sh 启动本地服务后访问，不要直接双击 index.html。</p>';
+      });
+  }
+
+  /* ==================== 粘贴生成（Edge TTS → MP3 + 句级时间轴） ==================== */
+  /* 底栏「📋 粘贴生成」：把一段文字发给本地 serve.py → tools/paste_tts.py，
+     用 Edge TTS 合成 MP3 + 句级时间轴，登记到「我的粘贴」来源后直接当普通章节播放。
+     需要联网（连微软朗读服务）；公开 GitHub Pages 上没有这个接口，按钮会隐藏。 */
+  let pasteBusy = false, pasteT0 = 0, pasteTimer = null;
+
+  function draftBooks() {
+    const src = (S.sources || []).find(function (x) { return x.id === 'drafts'; });
+    return (src && src.books) || [];
+  }
+
+  function isDraftBook(id) { return typeof id === 'string' && id.indexOf('drafts/') === 0; }
+
+  /* 底栏删除按钮：只对当前打开的粘贴草稿显示；两段式确认（再点一次才删） */
+  function updateDraftDelBtn() {
+    if (!el.draftDelBtn) return;
+    const isDraft = isDraftBook(S.book);
+    el.draftDelBtn.classList.toggle('hidden', !isDraft);
+    el.draftDelBtn.disabled = false;
+    el.draftDelBtn.dataset.armed = '';
+    el.draftDelBtn.textContent = '🗑 删除这条草稿';
+  }
+
+  function onDraftDelClick() {
+    if (!isDraftBook(S.book)) return;
+    if (el.draftDelBtn.dataset.armed !== '1') {
+      el.draftDelBtn.dataset.armed = '1';
+      el.draftDelBtn.textContent = '再点一次确认删除';
+      setTimeout(function () {
+        if (el.draftDelBtn.dataset.armed !== '1') return;
+        el.draftDelBtn.dataset.armed = '';
+        el.draftDelBtn.textContent = '🗑 删除这条草稿';
+      }, 2800);
+      return;
+    }
+    deleteDraft(S.book, el.draftDelBtn);
+  }
+
+  function refreshSources() {
+    return fetch('data/sources.json', { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (doc) {
+        S.sources = (doc && doc.sources) || [];
+        if (!S.sources.length) return S.sources;
+        buildSourceSelect();
+        const curSrc = S.sources.find(function (x) { return x.id === S.source; }) || S.sources[0];
+        el.sourceSelect.value = curSrc.id;
+        const prevBook = el.bookSelect.value;
+        buildBookSelect(curSrc);
+        if (curSrc.books.some(function (b) { return b.id === prevBook; })) el.bookSelect.value = prevBook;
+        return S.sources;
+      });
+  }
+
+  function openPaste() {
+    el.pasteSheet.classList.remove('hidden');
+    el.pasteStatus.classList.add('hidden');
+    renderPasteList();
+    setTimeout(function () { try { el.pasteText.focus(); } catch (e) {} }, 60);
+  }
+
+  function closePaste(force) {
+    if (pasteBusy && !force) { toast('还在合成中，等它完成再关（大约还要等一会儿）', 2600); return; }
+    el.pasteSheet.classList.add('hidden');
+  }
+
+  function pasteTick() {
+    const sec = Math.max(0, Math.round((Date.now() - pasteT0) / 1000));
+    el.pasteStatus.textContent = '正在用 Edge TTS 合成… 已用 ' + sec + ' 秒（需要联网，请稍等）';
+  }
+
+  function endPasteBusy() {
+    pasteBusy = false;
+    clearInterval(pasteTimer); pasteTimer = null;
+    el.pasteGo.disabled = false; el.pasteClose.disabled = false; el.pasteCancel.disabled = false;
+    el.pasteGo.textContent = '▶ 生成并朗读';
+  }
+
+  function showPasteMsg(msg, isErr) {
+    el.pasteStatus.textContent = msg;
+    el.pasteStatus.classList.remove('hidden');
+    el.pasteStatus.classList.toggle('err', !!isErr);
+  }
+
+  function submitPaste() {
+    if (pasteBusy) return;
+    const text = el.pasteText.value;
+    if (!text.trim()) { toast('先粘贴一段要朗读的文字'); try { el.pasteText.focus(); } catch (e) {} return; }
+    if (text.length > 30000) { toast('文字太长了（上限约 2 万字），请分两段粘贴', 3200); return; }
+    pasteBusy = true;
+    pasteT0 = Date.now();
+    el.pasteGo.disabled = true; el.pasteClose.disabled = true; el.pasteCancel.disabled = true;
+    el.pasteGo.textContent = '合成中…';
+    el.pasteStatus.classList.remove('hidden');
+    el.pasteStatus.classList.remove('err');
+    pasteTick();
+    clearInterval(pasteTimer);
+    pasteTimer = setInterval(pasteTick, 500);
+    const payload = {
+      text: text,
+      title: el.pasteTitle.value.trim(),
+      voice: el.pasteVoice.value,
+      rate: parseFloat(el.pasteRate.value) || 1
+    };
+    fetch('/api/paste', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; })
+          .then(function (j) { if (!j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status)); return j; });
+      })
+      .then(function (res) {
+        endPasteBusy();
+        el.pasteText.value = '';
+        el.pasteTitle.value = '';
+        closePaste(true);
+        pause();
+        toast('生成好了：' + res.count + ' 句 · ' + HPText.fmtTime(res.duration || 0), 3000);
+        return refreshSources().then(function () {
+          selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
+        });
+      })
+      .catch(function (e) {
+        endPasteBusy();
+        const msg = (e && e.message) ? e.message : '生成失败，请再试一次';
+        showPasteMsg(msg, true);
+        toast(msg, 4200);
+      });
+  }
+
+  function renderPasteList() {
+    const books = draftBooks();
+    el.pasteListWrap.classList.toggle('hidden', !books.length);
+    el.pasteList.innerHTML = '';
+    books.forEach(function (b) {
+      const row = document.createElement('div');
+      row.className = 'paste-item';
+      const info = document.createElement('div');
+      info.className = 'paste-item-info';
+      const t = document.createElement('div');
+      t.className = 'paste-item-title';
+      t.textContent = b.title || b.id;
+      if (b.note) t.title = b.note;
+      const m = document.createElement('div');
+      m.className = 'dim tiny';
+      m.textContent = b.note || '';
+      info.appendChild(t); info.appendChild(m);
+      const acts = document.createElement('div');
+      acts.className = 'paste-item-acts';
+      const open = document.createElement('button');
+      open.type = 'button'; open.className = 'chip'; open.textContent = '▶ 打开';
+      open.addEventListener('click', function () {
+        closePaste(true);
+        selectSource('drafts', { book: b.id, chapter: 1 });
+      });
+      const del = document.createElement('button');
+      del.type = 'button'; del.className = 'chip danger'; del.textContent = '删除';
+      del.addEventListener('click', function () {
+        if (del.dataset.armed !== '1') {
+          del.dataset.armed = '1'; del.textContent = '再点一次确认';
+          setTimeout(function () {
+            if (del.dataset.armed !== '1') return;
+            del.dataset.armed = ''; del.textContent = '删除';
+          }, 2800);
+          return;
+        }
+        deleteDraft(b.id, del);
+      });
+      acts.appendChild(open); acts.appendChild(del);
+      row.appendChild(info); row.appendChild(acts);
+      el.pasteList.appendChild(row);
+    });
+  }
+
+  function deleteDraft(bookId, btn) {
+    if (btn) btn.disabled = true;
+    fetch('/api/paste-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ book: bookId })
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; })
+          .then(function (j) { if (!j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status)); return j; });
+      })
+      .then(function () {
+        const wasCur = (S.book === bookId);
+        return refreshSources().then(function () {
+          toast('这条草稿已经删除');
+          if (wasCur) {
+            pause();
+            const ds = S.sources.find(function (x) { return x.id === 'drafts'; });
+            if (ds && ds.books && ds.books.length) selectSource('drafts', { book: ds.books[0].id, chapter: 1 });
+            else if (S.sources.length) selectSource(S.sources[0].id);
+          }
+          renderPasteList();
+        });
+      })
+      .catch(function (e) {
+        if (btn) {
+          btn.disabled = false; btn.dataset.armed = '';
+          btn.textContent = (btn === el.draftDelBtn) ? '🗑 删除这条草稿' : '删除';
+        }
+        toast((e && e.message) ? e.message : '删除失败', 3200);
       });
   }
 
@@ -520,6 +744,7 @@
     const dataId = (v && v.book) || book.id;   // 真正放句子/音频的目录
     S.book = dataId;
     S.variant = v ? v.id : null;
+    updateDraftDelBtn();                       // 仅当打开的是「我的粘贴」草稿时，底栏出现删除按钮
     if (v) localStorage.setItem('hp-last-var:' + book.id, v.id);
     renderVariantBar(book, v);
 
@@ -544,9 +769,11 @@
             corrAliasMigrate();
             const lastCh = parseInt(localStorage.getItem('hp-last-ch:' + dataId) || '1', 10) || 1;
             const startCh = (opts && opts.chapter != null) ? opts.chapter : lastCh;
+            // 粘贴生成完跳到新草稿时带 play：从第 0 句开始直接播（其它换书/换章不带）
+            const loadOpts = (opts && opts.play) ? { si: 0, play: true } : undefined;
             // 问答清单跟这一章一起读（读不到就走空清单，不拖慢正文）
-            if (window.HPQa) window.HPQa.load(function () { loadChapter(startCh); });
-            else loadChapter(startCh);
+            if (window.HPQa) window.HPQa.load(function () { loadChapter(startCh, loadOpts); });
+            else loadChapter(startCh, loadOpts);
           });
         });
       })
@@ -941,7 +1168,8 @@
     let fs = clamp(Math.floor(avail / (n * 1.55)), 18, 46);
     el.stage.style.setProperty('--fs', Math.round(fs * S.font) + 'px');
     let guard = 0;
-    while (el.stage.scrollHeight > el.stage.clientHeight + 2 && fs > 14 && guard++ < 14) {
+    while ((el.stage.scrollHeight > el.stage.clientHeight + 2 ||
+            el.stage.scrollWidth > el.stage.clientWidth + 2) && fs > 14 && guard++ < 14) {
       fs -= 2;
       el.stage.style.setProperty('--fs', Math.round(fs * S.font) + 'px');
     }
@@ -2681,6 +2909,17 @@
     if (el.qaFocusNext) el.qaFocusNext.addEventListener('click', continueAfterFocus);
     if (el.qaFocusExit) el.qaFocusExit.addEventListener('click', function () { clearFocus(); });
 
+    // 粘贴生成：底栏按钮开关面板；生成 / 取消 / 关闭
+    if (el.pasteBtn) el.pasteBtn.addEventListener('click', function () {
+      if (el.pasteSheet.classList.contains('hidden')) openPaste(); else closePaste();
+    });
+    if (el.pasteSheet) {
+      el.pasteClose.addEventListener('click', function () { closePaste(); });
+      el.pasteCancel.addEventListener('click', function () { closePaste(); });
+      el.pasteGo.addEventListener('click', submitPaste);
+    }
+    if (el.draftDelBtn) el.draftDelBtn.addEventListener('click', onDraftDelClick);
+
     // 长按左右箭头 → 连续跳（每 120ms 一句）
     [[el.prevBtn, -1], [el.nextBtn, 1]].forEach(function (pair) {
       const btn = pair[0], dir = pair[1];
@@ -3079,8 +3318,9 @@
     window.addEventListener('keydown', function (e) {
       const tag = (e.target && e.target.tagName) || '';
 
-      // ⌘/Ctrl + Enter：词卡 / 问答面板里的“渲染”
+      // ⌘/Ctrl + Enter：粘贴生成直接合成；词卡 / 问答面板里的“渲染”
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (!el.pasteSheet.classList.contains('hidden')) { e.preventDefault(); submitPaste(); return; }
         if (!el.sheet.classList.contains('hidden')) { e.preventDefault(); renderSheet(); }
         else if (window.HPQa && window.HPQa.isEditorOpen()) { e.preventDefault(); window.HPQa.renderMarkdown(); }
         return;
@@ -3091,6 +3331,7 @@
         if (!el.blackout.classList.contains('hidden')) { setBlack(false); return; }
         if (!el.tip.classList.contains('hidden')) { hideTip(); return; }
         if (!el.lineActs.classList.contains('hidden')) { hideActs(); return; }
+        if (!el.pasteSheet.classList.contains('hidden')) { closePaste(); return; }
       if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }
         if (!el.sheet.classList.contains('hidden')) { closeSheet(); return; }
         if (window.HPQa && window.HPQa.isEditorOpen()) { window.HPQa.closeEditor(); S.qa = { q: null, a: null }; renderWindow(true); return; }

@@ -347,3 +347,25 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - 同步更新的引用：`video_to_anki/serve.py` 的 `READER`（第 4 步登记落点，不改必坏）、`video_to_anki/{index.html,frames.html,README.md,prompts/…}` 说明、`advent_of_code/review.html` 及 dist 副本的 FSRS 同源注释、`echo_read/{serve.py,start.sh,sync_public.sh,README.md}`、公开镜像 `start.sh` 默认 `PUBLIC`、`echo_read_public/PROGRESS_LOG.md`。
 - 本地 README 第十六节补了「两个目录的名字对照」表：`bpl_web_apps/echo_read` = 开发版（全部私人数据，8793 跑它）；`~/Desktop/echo_read_public` = 公开镜像（白名单代码 + sample）。
 - 验证：`video_to_anki` 导入后 `READER` 指向 `…/echo_read` 且存在；8793 从新目录重启（`python3 serve.py 8793 .`），`/`、`qa.json`、`ch02.sentences.json`、`/api/qa` 全 200；`bash sync_public.sh --check` 默认 `PUBLIC` 能解析到 `~/Desktop/echo_read_public`；`bash -n`、`py_compile` 通过。依赖端口而非目录的 localStorage（注释 / 设置 / 问答备份）不受影响。
+
+---
+
+## 阶段 30 · 粘贴生成（文字 → Edge TTS → MP3 + 句级时间轴，一键边听边看）
+
+在 EchoRead 里新增一条轻量链路：把豆包回答 / 任何文字粘进来，一键生成 MP3 和逐句时间轴，立刻用现有播放器边听边看，不用先 MP3、再转写、再登记。仍不接复习队列、不生成卡片。
+
+- **验证前提**：`voice_sprout/tts_app` 用的 py312 环境里已有 `edge-tts 7.4.2`；实测 `boundary="SentenceBoundary"` 时中文/英文都直接返回每句原文 + 起止秒（与 MP3 同一次 WebSocket 合成，不用 Whisper），音频时长与末句 end 对齐；实测 212 字 → 41.8 秒音频耗时约 7 秒（约 6 倍速）。注意：客户端在本地且免费，但合成必须联网（微软朗读服务）。
+- **后端**：新增 `tools/paste_tts.py`（清洗 Markdown → Edge TTS SentenceBoundary 合成 → 归一化时间轴：相邻句首尾相接、末句对齐 `probe_duration` → 写 `audio/drafts/<时间戳>.mp3`、`data/drafts/<时间戳>/ch01.sentences.json` + `index.json`；stdout 输出结果 JSON；网络错误给明确中文提示）。`serve.py` 新增 `POST /api/paste`（白名单音色 auto/中 3 英 3、语速 0.5–1.5、清洗前上限 3 万字；子进程跑 py312 `tools/paste_tts.py`，成功后才登记 `data/sources.json` 的 `drafts` 来源「我的粘贴」，最新草稿排最前）与 `POST /api/paste-delete`（只允许删 `drafts/` 草稿：清目录 + MP3 + 移除登记，删空后连 `drafts` 来源一起移除）。
+- **前端**：底栏「问答清单」旁新增「📋 粘贴生成」按钮 → 底部弹窗 `#pasteSheet`：文本框、可选标题、音色下拉（自动 / 中文晓晓·云希·晓伊 / 英文 Aria·Guy·Emma）、语速（0.8–1.2）、「▶ 生成并朗读」；`⌘/Ctrl+回车` 提交，`Esc` 关闭，合成中按钮禁用并显示「已用 N 秒」；成功后清空输入、关窗、刷新 `sources.json`、自动切到「我的粘贴」新草稿（`openVariant` 支持透传 `play`，从第 0 句开始播并高亮）。弹窗里列出已有草稿：「▶ 打开」「删除」（两段确认）。`*.github.io` 上自动隐藏按钮（公开版没有本地 API）。
+- **验收**：py_compile / node --check 通过；curl 测 `/api/paste` 中文 Markdown（标题自动取第一行、5 句、时间轴连续、音频 200）、空文本 400、删非 drafts 400、删除草稿恢复 sources 一致；无头 Chrome + CDP（8891 临时服务）实测：点按钮开面板 → 贴中文 Markdown → 生成中状态/按钮禁用 → 自动切 drafts 新书并播放高亮 → `→` 跳句高亮跟着走 → 草稿列表 2 条 → Esc 关窗 → 删除两段确认；二次验收英文 + Guy 音色 + 1.1x 生成、切走再点「打开」回草稿、删最后一条后回退 `hp/book1`、`drafts` 来源消失且无残留文件；测试后 `sources.json` 复原、临时服务与无头 Chrome 已停；8793 已重启并从正式端口验证一次生成+删除。
+- **文档 / 同步**：`README.md` 新增第十七节「粘贴生成」；`sync_public.sh` 自检列表加上 `audio/drafts`、`data/drafts`（白名单外，草稿不会进公开仓库）。公开镜像代码尚未 sync / commit / push。
+
+---
+
+## 阶段 31 · 草稿删除更好找 + 长中文句 / 长 URL 不再横向溢出
+
+- **底栏上下文删除按钮**：打开任意一条「我的粘贴」草稿时，底栏「📋 粘贴生成」旁自动出现「🗑 删除这条草稿」（`#draftDelBtn`，只在 `S.book` 以 `drafts/` 开头时显示；切回普通书即隐藏）；点击两段确认（再点一次确认删除），走同一个 `/api/paste-delete`，删完自动切到下一条草稿或回退首个来源；粘贴弹窗里的草稿列表删除保留。
+- **溢出原因**：`js/text.js` 的 `tokenize()` 只按 `\s+` 切词，没空格的一整段中文是一个 token；`css/style.css` 的 `.tok` 原来是 `display:inline-block; white-space:nowrap; word-break:keep-all`，这个整体宽过屏幕时不折行，被 `#stage{overflow:hidden}` 裁掉，看起来就是文字向右冲出屏幕。英文书每句有空格、token 短，所以只在粘贴中文长句 / 长 URL 时偶发。
+- **修复**：`.tok` 改成 `display:inline; white-space:normal; word-break:break-word; overflow-wrap:anywhere`（允许中文自然换行、超长英文/URL 任意断行）；`.line` 加 `overflow-wrap:anywhere; word-break:break-word; max-width:100%`；`fitFont()` 缩小字号的循环同时检查 `scrollWidth > clientWidth` 兜底。
+- **验收**：无头 Chrome（1440px 宽）加载含 100+ 字无空格中文串 + 超长 URL 的草稿：长中文 token 折成 4 行，`#stage.scrollWidth == clientWidth == 1440`、`body.scrollWidth == innerWidth`、所有 `.tok` 右边界都在舞台内；底栏删除按钮在草稿页显示、点一下变「再点一次确认删除」、再点删除后回退到上一条草稿并复位；普通 `hp/book1` 页按钮隐藏且横向溢出为 0；测试草稿已删、用户原有草稿 `drafts/20261226-192031` 保留、`sources.json` 复原；临时服务与无头 Chrome 已停，8793 正常。
+- **文档**：README 第十七节更新删除与长句折行说明。
