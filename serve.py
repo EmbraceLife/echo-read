@@ -67,6 +67,214 @@ PASTE_VOICES = {
 PASTE_MAX_CHARS = 30000          # 清洗前上限（清洗后 2 万字，防止一下贴一本书）
 PASTE_TIMEOUT = 900              # 秒；超长文本联网合成最多等 15 分钟
 
+# ---------- 自动分节（DeepSeek → 本章问答目录） ----------
+# Key 只存本机 data/llm_config.json（权限 600，不进公开仓库 / 不同步）；与健康管家互不影响。
+LLM_CONFIG_PATH = os.path.join(ROOT, "data", "llm_config.json")
+LLM_DEFAULTS = {
+    "deepseek_api_key": "",
+    "model": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+}
+AUTO_SECTIONS_SYSTEM = """你是朗读文章的目录编辑。用户会给出带句子编号的全文，请按内容把全文分成若干小节，给每节起一个简短、具体、适合点击跳转的中文标题。
+
+只输出一个 JSON 对象，格式严格为：
+{"sections":[{"title":"小节标题","start":1},{"title":"下一节标题","start":23}]}
+
+规则：
+1. start 是这一节第一句的编号，从 1 开始；必须是从小到大的整数。
+2. 第一节的 start 必须是 1；每一节一直读到下一节 start 的前一句；最后一节覆盖到全文最后一句。所以只需要给每节的 start，不要给 end。
+3. 每节包含连续的一段句子，不重叠、不遗漏；按内容语义换节，不要在半句话中间切。
+4. 节数按篇幅决定：很短的文章 1 到 3 节；中等长度 3 到 8 节；长文章 8 到 15 节。每节尽量 5 到 40 句，避免只有一句的碎片。
+5. 标题不超过 18 个汉字，不要加序号，不要写“第一部分”这种空话，要能概括这一节讲了什么。
+6. 不要输出 Markdown、代码围栏、解释文字，只输出 JSON。"""
+
+
+def load_llm_config():
+    """读本机 DeepSeek 配置；文件没有就用默认值，环境变量 DEEPSEEK_API_KEY 可兜底。"""
+    cfg = dict(LLM_DEFAULTS)
+    try:
+        with open(LLM_CONFIG_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            for k in cfg:
+                if isinstance(raw.get(k), str):
+                    cfg[k] = raw[k].strip()
+    except Exception:
+        pass
+    if not cfg.get("deepseek_api_key"):
+        cfg["deepseek_api_key"] = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    return cfg
+
+
+def save_llm_config(cfg):
+    """写本机配置（先临时文件再改名，权限 600）。"""
+    os.makedirs(os.path.dirname(LLM_CONFIG_PATH), exist_ok=True)
+    tmp = LLM_CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, LLM_CONFIG_PATH)
+
+
+def llm_public(cfg):
+    key = (cfg.get("deepseek_api_key") or "").strip()
+    return {
+        "ok": True,
+        "has_key": bool(key),
+        "key_hint": key[-4:] if len(key) >= 4 else "",
+        "model": cfg.get("model") or LLM_DEFAULTS["model"],
+        "base_url": cfg.get("base_url") or LLM_DEFAULTS["base_url"],
+    }
+
+
+def _extract_json_object(raw):
+    """从模型回复里抠出 JSON 对象（容忍 ```json 围栏和前后废话）。"""
+    text = (raw or "").strip()
+    text = re.sub(r"^\s*```(?:json)?\s*", "", text, flags=re.I)
+    text = re.sub(r"\s*```\s*$", "", text)
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    a = text.find("{")
+    b = text.rfind("}")
+    if a >= 0 and b > a:
+        return json.loads(text[a:b + 1])
+    raise ValueError("DeepSeek 没有返回 JSON")
+
+
+def _normalize_sections(obj, n):
+    """把模型返回的 [{title,start}] 规整成 qa.json 的 items（si/siEnd 从 0 开始，连续覆盖全文）。"""
+    raw = obj.get("sections") if isinstance(obj, dict) else None
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("DeepSeek 返回的 JSON 里没有 sections")
+    secs = []
+    for x in raw:
+        if not isinstance(x, dict):
+            continue
+        st = x.get("start", x.get("start_sentence", x.get("si")))
+        try:
+            st = int(st)
+        except (TypeError, ValueError):
+            continue
+        if st < 1 or st > n:
+            continue
+        title = re.sub(r"\s+", " ", str(x.get("title") or x.get("name") or "")).strip()[:40]
+        if not title:
+            title = "第 %d 节" % (len(secs) + 1)
+        secs.append((st, title))
+    if not secs:
+        raise ValueError("DeepSeek 没有给出有效的分节起始句")
+    secs.sort(key=lambda t: t[0])
+    ded = []
+    for st, title in secs:
+        if ded and ded[-1][0] == st:
+            continue
+        ded.append((st, title))
+    if ded[0][0] != 1:
+        ded[0] = (1, ded[0][1])       # 前面漏掉的句子归到第一节，保证从头覆盖
+    items = []
+    for i, (st, title) in enumerate(ded):
+        end = (ded[i + 1][0] - 1) if i + 1 < len(ded) else n
+        if end < st:
+            continue
+        items.append({
+            "id": "s%02d" % (len(items) + 1),
+            "si": st - 1,
+            "siEnd": end - 1,
+            "title": title,
+            "kind": "toc",
+        })
+    if not items:
+        raise ValueError("DeepSeek 返回的分节范围不合法")
+    return items
+
+
+def deepseek_sections(segments, title, cfg):
+    """把整章句子编号后发给 DeepSeek，返回规整好的 toc items。失败抛 ValueError。"""
+    key = (cfg.get("deepseek_api_key") or "").strip()
+    if not key:
+        raise ValueError("还没配置 DeepSeek Key，请点右上角 ⚙ 设置里填一下。")
+    n = len(segments)
+    lines = []
+    for i, seg in enumerate(segments):
+        txt = re.sub(r"\s+", " ", str((seg or {}).get("text") or "")).strip()
+        if txt:
+            lines.append("%d. %s" % (i + 1, txt))
+    if not lines:
+        raise ValueError("这一章没有可用的句子数据")
+    user_content = (
+        "文章标题：%s\n总句数：%d\n\n带编号全文：\n%s"
+        % (title or "未命名", n, "\n".join(lines))
+    )
+    base = (cfg.get("base_url") or LLM_DEFAULTS["base_url"]).rstrip("/")
+    model = cfg.get("model") or LLM_DEFAULTS["model"]
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": AUTO_SECTIONS_SYSTEM},
+            {"role": "user", "content": user_content},
+        ],
+        "stream": False,
+        "temperature": 0.2,
+        "max_tokens": 2500,
+        "thinking": {"type": "disabled"},
+        "response_format": {"type": "json_object"},
+    }
+
+    def call(p):
+        req = UrlRequest(
+            base + "/chat/completions",
+            data=json.dumps(p, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+            method="POST",
+        )
+        with urlopen_req(req, timeout=120) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+
+    try:
+        try:
+            data = call(payload)
+        except UrlHTTPError as e:
+            # 个别模型/网关不接受 response_format 时，去掉它再试一次
+            if e.code == 400:
+                p2 = dict(payload)
+                p2.pop("response_format", None)
+                data = call(p2)
+            else:
+                raise
+    except UrlHTTPError as e:
+        detail = ""
+        try:
+            raw_err = e.read().decode("utf-8", "replace")
+            try:
+                err_obj = json.loads(raw_err)
+                detail = ((err_obj.get("error") or {}).get("message") if isinstance(err_obj, dict) else "") or raw_err
+            except Exception:
+                detail = raw_err
+        except Exception:
+            detail = str(e)
+        detail = re.sub(r"\s+", " ", detail).strip()[:240]
+        if e.code in (401, 403):
+            raise ValueError("DeepSeek Key 不对或没权限（HTTP %d），请到设置里检查。" % e.code)
+        raise ValueError("DeepSeek 调用失败（HTTP %d）：%s" % (e.code, detail or "未知错误"))
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError("调用 DeepSeek 失败：%s" % (str(e)[:200] or e.__class__.__name__))
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except Exception:
+        raise ValueError("DeepSeek 返回格式异常（没有 choices）")
+    try:
+        obj = _extract_json_object(content)
+    except Exception as e:
+        raise ValueError("DeepSeek 返回的内容不是有效 JSON：%s" % str(e)[:120])
+    return _normalize_sections(obj, n)
+
 
 class Handler(SimpleHTTPRequestHandler):
     """静态文件 + Range 支持 + 禁缓存。"""
@@ -95,6 +303,8 @@ class Handler(SimpleHTTPRequestHandler):
         self._sent = None
         parsed = urlparse(self.path)
         ep = parsed.path.rstrip("/")
+        if ep == "/api/llm-config":
+            return self._reply_json(200, llm_public(load_llm_config()))
         if ep in ("/api/qa", "/api/srs"):
             book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
             if not book:
@@ -390,6 +600,91 @@ class Handler(SimpleHTTPRequestHandler):
         src["books"] = [entry] + books
         self._write_json(spath, os.path.join(ROOT, "data", "sources.prev.json"), doc)
 
+    def _handle_llm_config(self, body):
+        if not isinstance(body, dict):
+            return self._reply_json(400, {"ok": False, "error": "bad request"})
+        cfg = load_llm_config()
+        if body.get("clear_key"):
+            cfg["deepseek_api_key"] = ""
+        elif isinstance(body.get("api_key"), str) and body["api_key"].strip():
+            cfg["deepseek_api_key"] = body["api_key"].strip()
+        if isinstance(body.get("model"), str) and body["model"].strip():
+            cfg["model"] = body["model"].strip()[:80]
+        if isinstance(body.get("base_url"), str) and body["base_url"].strip():
+            url = body["base_url"].strip()[:200]
+            if not (url.startswith("http://") or url.startswith("https://")):
+                return self._reply_json(400, {"ok": False, "error": "接口地址要以 http:// 或 https:// 开头"})
+            cfg["base_url"] = url
+        try:
+            save_llm_config(cfg)
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "保存配置失败：%s" % e})
+        return self._reply_json(200, llm_public(cfg))
+
+    def _handle_auto_sections(self, body):
+        if not isinstance(body, dict):
+            return self._reply_json(400, {"ok": False, "error": "bad request"})
+        book = self._safe_book(body.get("book"))
+        if not book:
+            return self._reply_json(400, {"ok": False, "error": "bad book"})
+        try:
+            ch = int(body.get("chapter"))
+        except (TypeError, ValueError):
+            return self._reply_json(400, {"ok": False, "error": "bad chapter"})
+        if ch < 1:
+            return self._reply_json(400, {"ok": False, "error": "bad chapter"})
+
+        idx_path = os.path.join(ROOT, "data", *book.split("/"), "index.json")
+        try:
+            with open(idx_path, encoding="utf-8") as f:
+                idx = json.load(f)
+            meta = next((c for c in (idx.get("chapters") or []) if int(c.get("chapter") or 0) == ch), None)
+            if not meta:
+                raise ValueError("找不到这一章")
+            data_rel = str(meta.get("data") or "")
+            data_path = os.path.realpath(os.path.join(ROOT, data_rel))
+            if not data_path.startswith(os.path.realpath(ROOT) + os.sep) or not os.path.isfile(data_path):
+                raise ValueError("找不到这一章的句子文件")
+            with open(data_path, encoding="utf-8") as f:
+                chdoc = json.load(f)
+            segs = chdoc.get("segments")
+            if not isinstance(segs, list) or not segs:
+                raise ValueError("这一章没有句子数据")
+        except Exception as e:
+            return self._reply_json(400, {"ok": False, "error": "读章节失败：%s" % e})
+
+        qa_path, qa_prev = self._book_path("qa", book)
+        qa_doc = self._read_qa(qa_path)
+        cur = qa_doc.get("chapters", {}).get(str(ch)) if isinstance(qa_doc.get("chapters"), dict) else None
+        existing = cur.get("items") if isinstance(cur, dict) and isinstance(cur.get("items"), list) else []
+        if existing and not body.get("force"):
+            return self._reply_json(409, {
+                "ok": False, "code": "exists", "count": len(existing),
+                "error": "这一章已经有 %d 条问答，重新分节会覆盖它们。" % len(existing),
+            })
+
+        cfg = load_llm_config()
+        if not (cfg.get("deepseek_api_key") or "").strip():
+            return self._reply_json(400, {"ok": False, "code": "no_key",
+                                          "error": "还没配置 DeepSeek Key，请到设置里填一下。"})
+        title = str((cur or {}).get("title") or meta.get("title") or idx.get("title") or book)
+        try:
+            items = deepseek_sections(segs, title, cfg)
+        except ValueError as e:
+            return self._reply_json(502, {"ok": False, "code": "llm_failed", "error": str(e)})
+
+        chapters = qa_doc.setdefault("chapters", {})
+        chapters[str(ch)] = {"title": title, "items": items}
+        qa_doc["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        try:
+            self._write_json(qa_path, qa_prev, qa_doc)
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "写入 qa.json 失败：%s" % e})
+        return self._reply_json(200, {
+            "ok": True, "book": book, "chapter": ch, "count": len(items),
+            "items": items, "model": cfg.get("model"),
+        })
+
     def _handle_paste_delete(self, body):
         """删除一条粘贴草稿：只允许删 drafts/ 下的，文件和登记一起清掉。"""
         if not isinstance(body, dict):
@@ -431,16 +726,20 @@ class Handler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         ep = parsed.path.rstrip("/")
         if ep not in ("/api/notes", "/api/srs", "/api/qa", "/api/bailian-decision",
-                      "/api/paste", "/api/paste-delete"):
+                      "/api/paste", "/api/paste-delete", "/api/llm-config", "/api/auto-sections"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
 
-        if ep in ("/api/paste", "/api/paste-delete"):
+        if ep in ("/api/paste", "/api/paste-delete", "/api/llm-config", "/api/auto-sections"):
             body = self._read_json_body()
             if body is None:
                 return
             if ep == "/api/paste":
                 return self._handle_paste(body)
-            return self._handle_paste_delete(body)
+            if ep == "/api/paste-delete":
+                return self._handle_paste_delete(body)
+            if ep == "/api/llm-config":
+                return self._handle_llm_config(body)
+            return self._handle_auto_sections(body)
 
         if ep == "/api/bailian-decision":
             try:

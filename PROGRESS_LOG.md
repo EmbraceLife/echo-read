@@ -369,3 +369,23 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **修复**：`.tok` 改成 `display:inline; white-space:normal; word-break:break-word; overflow-wrap:anywhere`（允许中文自然换行、超长英文/URL 任意断行）；`.line` 加 `overflow-wrap:anywhere; word-break:break-word; max-width:100%`；`fitFont()` 缩小字号的循环同时检查 `scrollWidth > clientWidth` 兜底。
 - **验收**：无头 Chrome（1440px 宽）加载含 100+ 字无空格中文串 + 超长 URL 的草稿：长中文 token 折成 4 行，`#stage.scrollWidth == clientWidth == 1440`、`body.scrollWidth == innerWidth`、所有 `.tok` 右边界都在舞台内；底栏删除按钮在草稿页显示、点一下变「再点一次确认删除」、再点删除后回退到上一条草稿并复位；普通 `hp/book1` 页按钮隐藏且横向溢出为 0；测试草稿已删、用户原有草稿 `drafts/20261226-192031` 保留、`sources.json` 复原；临时服务与无头 Chrome 已停，8793 正常。
 - **文档**：README 第十七节更新删除与长句折行说明。
+
+---
+
+## 阶段 32 · 左侧句子迷你地图（当前章进度尺）
+
+- 在正文区最左侧新增 `#miniMap`：当前章节每句一条小短横，全部按朗读顺序均匀铺满舞台高度；已读/未读统一暗色微亮，当前句用主题强调色并加宽加高，一眼看出读到哪、还剩多少。
+- 播放自动换句、点 ◀ / ▶、键盘 `← →` 与新增的 `↑ ↓`、点正文句、问答跳句，都会同步移动高亮；点击任意短横直接跳到那一句。
+- 句子很多时自动压缩短横与间距（保持 slot / 高度比例），不滚动、不溢出；切换书/草稿/章节时整条重建并隐藏加载中的旧图，窗口尺寸变化自动重排。
+- 验收：无头 Chrome 1440×900，第一章 395 句、第二章 274 句：`#miniMap` 与 `#stage` 对齐、无越界、无横向滚动；点击第 6 句 / 最后一句、方向键四向、切换章节均同步正确；截图确认浅色与深色主题下高亮短横清晰可见。
+- 同步更新 README「三、屏幕上的文字」和键盘方向键说明。
+
+---
+
+## 阶段 33 · DeepSeek 自动分节：给「本章问答」自动生成可点击目录
+
+- **入口**：右侧「本章问答」顶部新增自动分节按钮。本章问答为空时显示「✨ 自动分节（DeepSeek）」，点击直接请求；已有问答时显示「♻ 重新自动分节」，点击先弹二次确认（写清将覆盖多少条、不可恢复），取消不动、确认后才带 `force:true` 覆盖。Jeremy 等手动问答章节同样适用。
+- **后端**：`serve.py` 新增 `GET/POST /api/llm-config`（Key 存本机 `data/llm_config.json`，权限 600，写入走临时文件原子替换，不回传明文 Key）与 `POST /api/auto-sections`。把本章逐句编号文本发给 DeepSeek（默认 `https://api.deepseek.com`、`deepseek-flash`，`response_format: json_object`，400 时去掉它重试一次），返回 `{"sections":[{"title","start"}]}` 后做校验、排序、去重、首节固定从第 1 句起，自动补 `siEnd` 和 `id`，存成 `kind:"toc"` 的 items；已有问答且无 `force` 返回 409，无 Key 返回 `no_key`，DeepSeek 出错返回 502 且不写坏原 `qa.json`。
+- **前端**：`js/qa.js` 保留 `toc` 类型、自动按钮按条数切换文案、二次确认弹窗、自动小节不进正文「问/答」标签、点条目复用原有 `focusQa` 聚焦（读完本节自动停、重读/循环 3 遍只针对本节）；`followSentence` 让播放进入新小节时右侧目录高亮跟随；标题可在编辑面板里改。`js/app.js` 粘贴生成成功后先切新草稿开播、后台请求自动分节，分好回填本章问答；⚙ 设置新增 DeepSeek Key / 模型配置。
+- **验证**：`python3 -m py_compile serve.py`、`node --check js/app.js` / `js/qa.js` 通过；本地 mock DeepSeek + 无头 Chrome 测通：空问答直接分节、已有问答先确认/取消不请求/确认后覆盖、点击小节跳转开播、方向键跨节目录高亮跟随、设置读写 Key；另以真实 DeepSeek 跑通 39 句草稿分出 7 节；粘贴流程模拟（延后 3 秒返回分节）实测 0.26 秒先开播、3.06 秒目录回填。
+- **安全 / 同步**：`data/llm_config.json` 已加入 `sync_public.sh` 敏感自检；`js/qa.js` 加入公开代码白名单。测试全部在 `/tmp` 副本，真实草稿和 `qa.json` 未改；8793 已重启加载新服务。

@@ -74,6 +74,9 @@
 
 <main id="stage" aria-live="polite"></main>
 
+<!-- 句子迷你地图：当前章节每句一条小短横，当前句高亮；点短横跳到那一句 -->
+<nav id="miniMap" class="minimap hidden" aria-label="句子迷你地图"></nav>
+
 <footer id="bottom">
   <button id="prevBtn" class="nav" aria-label="上一句">◀</button>
   <button id="repeatBtn" class="nav" aria-label="重读本句" title="重读本句（问答聚焦时 = 重读整组问答一遍）">⟲</button>
@@ -237,8 +240,24 @@
     </div>
     <button id="qaListClose" class="chip icon" aria-label="关闭">✕</button>
   </div>
+  <div class="qa-auto-row">
+    <button id="qaAutoBtn" type="button" class="chip" title="让 DeepSeek 按内容把本章自动分成若干小节">✨ 自动分节（DeepSeek）</button>
+    <span id="qaAutoStatus" class="dim tiny"></span>
+  </div>
   <div id="qaListBody" class="qa-list-body"></div>
 </aside>
+
+<!-- 重新自动分节前的二次确认（已有问答时才会弹出，避免误覆盖） -->
+<div id="qaConfirm" class="confirm-mask hidden" role="dialog" aria-modal="true" aria-labelledby="qaConfirmTitle">
+  <div class="confirm-box">
+    <div id="qaConfirmTitle" class="confirm-title">重新自动分节？</div>
+    <div id="qaConfirmText" class="confirm-text"></div>
+    <div class="confirm-actions">
+      <button id="qaConfirmCancel" type="button" class="chip">取消</button>
+      <button id="qaConfirmOk" type="button" class="chip danger">确定重新分节</button>
+    </div>
+  </div>
+</div>
 
 <!-- 设置 -->
 <div id="panel" class="panel hidden">
@@ -278,6 +297,18 @@
       <div class="rates" id="rateInputs"></div>
     </div>
     <p class="dim tiny">顶栏那个「0.9x」会在这四个值里轮着切。直接改这里就行，改完自动记住。</p>
+    <div class="set-sub">自动分节（DeepSeek）</div>
+    <p class="dim tiny">粘贴生成、或在本章问答里点「自动分节」时，把逐句文字发给 DeepSeek 生成小节目录。Key 只存在本机，不进公开仓库，也和健康管家互不影响。</p>
+    <label class="row"><span>DeepSeek Key</span>
+      <input type="password" id="setDsKey" class="set-text" placeholder="留空则保持已保存的 key" autocomplete="off">
+    </label>
+    <label class="row"><span>模型</span>
+      <input type="text" id="setDsModel" class="set-text" placeholder="deepseek-flash">
+    </label>
+    <div class="row split">
+      <button id="setDsSave" class="chip">保存 DeepSeek 设置</button>
+      <span id="setDsStatus" class="dim tiny"></span>
+    </div>
     <div class="row split">
       <button id="exportBtn" class="chip">⬇ 导出注释</button>
       <button id="importBtn" class="chip">⬆ 导入注释</button>

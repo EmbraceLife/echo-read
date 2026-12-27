@@ -661,3 +661,65 @@ html[data-dark="1"] .paste-status.err{color:#FF8F7A;}
 .paste-item-info{min-width:0; flex:1 1 auto;}
 .paste-item-title{font-size:14px; line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
 .paste-item-acts{display:flex; gap:6px; flex:0 0 auto;}
+
+
+/* ---------- 句子迷你地图（左侧边框） ---------- */
+.minimap{
+  position:fixed; left:2px; width:12px; z-index:35;
+  display:flex; flex-direction:column; align-items:stretch;
+  pointer-events:auto; user-select:none;
+}
+.minimap.hidden{display:none;}
+.minimap .mm-dash{
+  flex:1 1 0; min-height:0; width:100%; padding:0; margin:0;
+  border:0; background:transparent; cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+  -webkit-tap-highlight-color:transparent;
+}
+.minimap .mm-tick{
+  display:block; width:5px; height:var(--tick-h,2px);
+  border-radius:99px; background:var(--fg); opacity:.28;
+  transition:width .12s ease, opacity .12s ease, background .12s ease;
+}
+.minimap .mm-dash:hover .mm-tick{ width:8px; opacity:.6; }
+.minimap .mm-dash.cur .mm-tick{
+  width:12px; height:var(--tick-cur-h,3px); opacity:1;
+  background:var(--accent); box-shadow:0 0 8px var(--accent);
+}
+@media (max-width:700px){
+  .minimap{left:1px; width:10px;}
+  .minimap .mm-tick{width:4px;}
+  .minimap .mm-dash:hover .mm-tick{width:6px;}
+  .minimap .mm-dash.cur .mm-tick{width:9px;}
+}
+
+/* ---------- 本章问答：自动分节按钮 + 重新分节确认弹窗 ---------- */
+.qa-auto-row{
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  padding:9px 16px; border-bottom:1px solid var(--line);
+}
+.qa-auto-row .chip{font-size:12px; padding:5px 9px;}
+.qa-auto-row .chip[disabled]{opacity:.55; cursor:default;}
+.qa-auto-row.hidden{display:none;}
+.confirm-mask{
+  position:fixed; inset:0; z-index:95; background:rgba(0,0,0,.5);
+  display:flex; align-items:center; justify-content:center; padding:18px;
+}
+.confirm-mask.hidden{display:none;}
+.confirm-box{
+  width:min(460px,100%); background:var(--card); color:var(--fg);
+  border:1px solid var(--line); border-radius:16px; padding:18px 18px 14px;
+  box-shadow:0 18px 50px rgba(0,0,0,.3);
+}
+.confirm-title{font-size:16px; font-weight:700; margin-bottom:8px;}
+.confirm-text{font-size:13.5px; line-height:1.65; color:var(--dim); white-space:pre-wrap;}
+.confirm-actions{display:flex; justify-content:flex-end; gap:8px; margin-top:16px;}
+
+/* 设置里的 DeepSeek 配置 */
+.set-sub{font-size:13px; font-weight:700; margin:14px 0 4px; padding-top:10px; border-top:1px solid var(--line);}
+.set-text{
+  width:min(260px, 62vw); font:inherit; font-size:13px;
+  padding:5px 8px; border-radius:8px; border:1px solid var(--line);
+  background:var(--bg); color:var(--fg);
+}
+.set-text:focus{outline:none; border-color:var(--accent);}

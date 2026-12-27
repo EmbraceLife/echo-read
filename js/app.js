@@ -6,6 +6,7 @@
 
   const el = {
     stage: document.getElementById('stage'),
+    miniMap: document.getElementById('miniMap'),
     sourceSelect: document.getElementById('sourceSelect'),
     bookSelect: document.getElementById('bookSelect'),
     variantBar: document.getElementById('variantBar'),
@@ -52,6 +53,10 @@
     importBtn: document.getElementById('importBtn'),
     importFile: document.getElementById('importFile'),
     clearBtn: document.getElementById('clearBtn'),
+    setDsKey: document.getElementById('setDsKey'),
+    setDsModel: document.getElementById('setDsModel'),
+    setDsSave: document.getElementById('setDsSave'),
+    setDsStatus: document.getElementById('setDsStatus'),
     book: document.getElementById('book'),
     bookClose: document.getElementById('bookClose'),
     bookList: document.getElementById('bookList'),
@@ -151,6 +156,9 @@
     focus: null,                        // 问答聚焦：{ch, from, to, title}，只播这一段，播到终点句尾自动停
     actSi: null           // 正在哪一行上悬停（给 Ctrl + 悬停的小按钮用）
   };
+
+  /* 左侧句子迷你地图：一章所有句子从上到下一条小短横，当前句亮起、可点击跳句 */
+  const MM = { key: '', n: 0, lastHi: -1, ro: null };
 
   /* 当前句高亮用的七种颜色：都挑亮的、暖的，孩子一眼分得清。
      ik = 亮底上的字色，ikD = 暗底上的字色；都给的是这一色的对头色
@@ -597,9 +605,10 @@
         el.pasteTitle.value = '';
         closePaste(true);
         pause();
-        toast('生成好了：' + res.count + ' 句 · ' + HPText.fmtTime(res.duration || 0), 3000);
+        toast('生成好了：' + res.count + ' 句 · ' + HPText.fmtTime(res.duration || 0) + '，后台自动分节中…', 3600);
         return refreshSources().then(function () {
           selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
+          startAutoSections(res.book, 1);
         });
       })
       .catch(function (e) {
@@ -687,6 +696,41 @@
       });
   }
 
+  /* ==================== 自动分节（DeepSeek） ====================
+     粘贴生成完不等目录：MP3 + transcript 好了先开播，后台再调 /api/auto-sections；
+     回来时如果用户还停在这篇草稿，就把小节直接塞进本章问答。 */
+  function startAutoSections(book, chapter) {
+    if (/\.github\.io$/i.test(location.hostname)) return;
+    fetch('/api/auto-sections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ book: book, chapter: Number(chapter) || 1, force: false })
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
+      })
+      .then(function (j) {
+        if (!j || !j.ok) {
+          if (j && j.code === 'no_key') {
+            toast('还没配置 DeepSeek Key：点右上角 ⚙ 设置里填一下，再到本章问答点「自动分节」', 4600);
+          } else if (j && j.code === 'exists') {
+            // 正常不会走到这里（新草稿本来就是空的）；撞上已有内容就留给用户手动确认
+          } else {
+            toast('自动分节失败：' + ((j && j.error) || '未知原因') + '（音频和文字不受影响）', 4600);
+          }
+          return;
+        }
+        const items = Array.isArray(j.items) ? j.items : [];
+        const sameBook = (S.book === book);
+        const sameCh = sameBook && S.ch && Number(S.ch.meta.chapter) === Number(chapter);
+        if (sameCh && window.HPQa) window.HPQa.setChapterItems(Number(chapter), items);
+        toast('自动分节好了：' + items.length + ' 节 · 按 W 查看本章问答', 3600);
+      })
+      .catch(function (e) {
+        toast('自动分节失败：' + ((e && e.message) ? e.message : '网络错误') + '（音频和文字不受影响）', 4200);
+      });
+  }
+
   function buildSourceSelect() {
     el.sourceSelect.innerHTML = '';
     S.sources.forEach(function (s) {
@@ -706,7 +750,7 @@
     const wantBook = opts && opts.book;
     const book = (wantBook && src.books.filter(function (b) { return b.id === wantBook; })[0])
               || src.books.filter(function (b) { return b.id === lastBook; })[0] || src.books[0];
-    selectBook(book.id, opts);
+    return selectBook(book.id, opts);
   }
 
   function buildBookSelect(src) {
@@ -736,7 +780,7 @@
     S.book = book.id;
     el.bookSelect.value = book.id;
     localStorage.setItem('hp-last-book:' + src.id, book.id);
-    openVariant(book, v, opts);
+    return openVariant(book, v, opts);
   }
 
   /* v = null 时就是老的单版本书 */
@@ -758,7 +802,7 @@
     if (window.HPQa) window.HPQa.setContext(dataId, 'data/' + dataId + '/qa.json');
 
     const idxPath = (v && v.index) || book.index;
-    fetch(idxPath, { cache: 'no-cache' })
+    return fetch(idxPath, { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (idx) {
         S.index = idx;
@@ -825,6 +869,8 @@
     el.chapterSelect.value = String(n);
     el.chapterTitle.textContent = meta.title;
     el.stage.innerHTML = '<p class="dim">载入中…</p>';
+    if (el.miniMap) { el.miniMap.classList.add('hidden'); el.miniMap.innerHTML = ''; }
+    MM.key = ''; MM.n = 0; MM.lastHi = -1;
 
     fetch(meta.data + '?v=' + Date.now(), { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
@@ -919,6 +965,71 @@
   }
 
   /* ==================== 渲染 ==================== */
+  function miniMapKey() {
+    if (!S.ch) return '';
+    return String(S.book || '') + '|' + S.ch.meta.chapter + '|' + S.ch.segments.length;
+  }
+
+  function buildMiniMap() {
+    if (!el.miniMap) return;
+    const segs = (S.ch && S.ch.segments) || [];
+    MM.key = miniMapKey();
+    MM.n = segs.length;
+    MM.lastHi = -1;
+    el.miniMap.innerHTML = '';
+    el.miniMap.classList.toggle('hidden', MM.n < 1);
+    if (MM.n < 1) return;
+    const frag = document.createDocumentFragment();
+    segs.forEach(function (seg, i) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mm-dash';
+      b.dataset.i = String(i);
+      b.setAttribute('aria-label', '第 ' + (i + 1) + ' 句，共 ' + MM.n + ' 句');
+      const txt = String(seg.text || '').replace(/\s+/g, ' ').trim();
+      b.title = '第 ' + (i + 1) + ' 句：' + (txt.length > 34 ? txt.slice(0, 34) + '…' : txt);
+      const tick = document.createElement('span');
+      tick.className = 'mm-tick';
+      b.appendChild(tick);
+      frag.appendChild(b);
+    });
+    el.miniMap.appendChild(frag);
+    layoutMiniMap();
+  }
+
+  function layoutMiniMap() {
+    if (!el.miniMap || !S.ch || el.miniMap.classList.contains('hidden')) return;
+    const r = el.stage.getBoundingClientRect();
+    const h = Math.max(24, r.height - 20);
+    el.miniMap.style.top = Math.round(r.top + 10) + 'px';
+    el.miniMap.style.height = Math.round(h) + 'px';
+    const n = Math.max(1, MM.n || S.ch.segments.length || 1);
+    const slot = h / n;
+    const tickH = Math.min(3, Math.max(0.6, slot * 0.55));
+    const curH = Math.min(4, Math.max(2.6, tickH * 1.5));
+    el.miniMap.style.setProperty('--tick-h', tickH.toFixed(2) + 'px');
+    el.miniMap.style.setProperty('--tick-cur-h', curH.toFixed(2) + 'px');
+  }
+
+  function syncMiniMap() {
+    if (!el.miniMap) return;
+    if (!S.ch || !S.ch.segments.length) {
+      el.miniMap.classList.add('hidden');
+      MM.key = ''; MM.n = 0; MM.lastHi = -1;
+      return;
+    }
+    const key = miniMapKey();
+    if (key !== MM.key || MM.n !== S.ch.segments.length) buildMiniMap();
+    layoutMiniMap();
+    if (MM.lastHi !== S.hi) {
+      const prev = MM.lastHi >= 0 ? el.miniMap.children[MM.lastHi] : null;
+      if (prev) { prev.classList.remove('cur'); prev.removeAttribute('aria-current'); }
+      const cur = el.miniMap.children[S.hi];
+      if (cur) { cur.classList.add('cur'); cur.setAttribute('aria-current', 'true'); }
+      MM.lastHi = S.hi;
+    }
+  }
+
   function renderWindow(force) {
     if (!S.ch) return;
     const ws = calcWs(S.hi);
@@ -992,6 +1103,8 @@
       line.classList.toggle('cur', cur);
     }
     syncHL();
+    syncMiniMap();
+    if (window.HPQa && window.HPQa.followSentence) window.HPQa.followSentence(S.hi);
   }
 
   /* ==================== 基准线 / 前锋线 ====================
@@ -1912,7 +2025,45 @@
   }
 
   /* ==================== 设置面板 ==================== */
-  function openPanel() { el.panel.classList.remove('hidden'); }
+  function loadLlmConfig() {
+    if (!el.setDsSave || /\.github\.io$/i.test(location.hostname)) return;
+    fetch('/api/llm-config', { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok) return;
+        el.setDsModel.value = j.model || '';
+        el.setDsStatus.textContent = j.has_key ? ('已配置 · 尾号 ' + (j.key_hint || '****')) : '还没配置';
+      })
+      .catch(function () { el.setDsStatus.textContent = '读取配置失败'; });
+  }
+
+  function saveLlmConfig() {
+    if (!el.setDsSave) return;
+    el.setDsSave.disabled = true;
+    el.setDsStatus.textContent = '保存中…';
+    fetch('/api/llm-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: el.setDsKey ? el.setDsKey.value.trim() : '',
+        model: el.setDsModel ? el.setDsModel.value.trim() : ''
+      })
+    })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }); })
+      .then(function (j) {
+        if (!j || !j.ok) throw new Error((j && j.error) || '保存失败');
+        if (el.setDsKey) el.setDsKey.value = '';
+        el.setDsStatus.textContent = j.has_key ? ('已保存 · 尾号 ' + (j.key_hint || '****')) : '还没配置';
+        toast('DeepSeek 设置已保存到本机');
+      })
+      .catch(function (e) { toast((e && e.message) ? e.message : '保存失败', 3600); el.setDsStatus.textContent = '保存失败'; })
+      .then(function () { el.setDsSave.disabled = false; });
+  }
+
+  function openPanel() {
+    el.panel.classList.remove('hidden');
+    loadLlmConfig();
+  }
   function closePanel() { el.panel.classList.add('hidden'); }
 
   function saveSet(patch) {
@@ -2902,6 +3053,18 @@
     el.playBtn.addEventListener('click', toggle);
     el.nextBtn.addEventListener('click', nextSentence);
     el.prevBtn.addEventListener('click', prevSentence);
+    if (el.miniMap) {
+      el.miniMap.addEventListener('click', function (e) {
+        const b = e.target && e.target.closest ? e.target.closest('.mm-dash') : null;
+        if (!b || !S.ch) return;
+        const i = parseInt(b.dataset.i, 10);
+        if (isFinite(i)) goTo(i);
+      });
+      if (window.ResizeObserver) {
+        MM.ro = new ResizeObserver(function () { layoutMiniMap(); });
+        MM.ro.observe(el.stage);
+      }
+    }
     el.repeatBtn.addEventListener('click', repeatCurrent);
     el.loop3Btn.addEventListener('click', function () { loopSentence(3); });
     if (el.qaFocusText) el.qaFocusText.addEventListener('click', openFocusEditor);
@@ -3213,6 +3376,7 @@
     });
     window.addEventListener('scroll', hideActs, true);
 
+    if (el.setDsSave) el.setDsSave.addEventListener('click', saveLlmConfig);
     el.exportBtn.addEventListener('click', doExport);
     el.importBtn.addEventListener('click', function () { el.importFile.click(); });
     el.importFile.addEventListener('change', function () {
@@ -3354,8 +3518,8 @@
       }
       // 带 ⌘ / Ctrl / Alt 的组合键（⌘R 刷新、Shift⌘R 硬刷新、⌘L……）让给系统
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'ArrowRight') { e.preventDefault(); nextSentence(); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); prevSentence(); }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); nextSentence(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); prevSentence(); }
       else if (e.key === ' ') { e.preventDefault(); toggle(); }
       else if (e.key === 'l' || e.key === 'L') { loopSentence(3); }
       else if (e.key === 'r' || e.key === 'R') {
