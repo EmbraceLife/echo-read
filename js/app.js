@@ -53,10 +53,20 @@
     importBtn: document.getElementById('importBtn'),
     importFile: document.getElementById('importFile'),
     clearBtn: document.getElementById('clearBtn'),
+    setLlmModel: document.getElementById('setLlmModel'),
+    setLlmModelHint: document.getElementById('setLlmModelHint'),
+    setLlmFallback: document.getElementById('setLlmFallback'),
+    setBailianKey: document.getElementById('setBailianKey'),
+    setBailianHint: document.getElementById('setBailianHint'),
     setDsKey: document.getElementById('setDsKey'),
-    setDsModel: document.getElementById('setDsModel'),
-    setDsSave: document.getElementById('setDsSave'),
+    setDsHint: document.getElementById('setDsHint'),
+    setBaiduKey: document.getElementById('setBaiduKey'),
+    setBaiduHint: document.getElementById('setBaiduHint'),
+    setLlmSave: document.getElementById('setLlmSave'),
     setDsStatus: document.getElementById('setDsStatus'),
+    usageStats: document.getElementById('usageStats'),
+    usageRecent: document.getElementById('usageRecent'),
+    usageRefresh: document.getElementById('usageRefresh'),
     book: document.getElementById('book'),
     bookClose: document.getElementById('bookClose'),
     bookList: document.getElementById('bookList'),
@@ -696,9 +706,24 @@
       });
   }
 
-  /* ==================== 自动分节（DeepSeek） ====================
+  /* ==================== 自动分节（多模型 + 失败自动切换） ====================
      粘贴生成完不等目录：MP3 + transcript 好了先开播，后台再调 /api/auto-sections；
-     回来时如果用户还停在这篇草稿，就把小节直接塞进本章问答。 */
+     默认先用便宜的阿里云百炼 Qwen3.7-Flash，失败按优先级换下一个有 Key 的模型；
+     回来时如果用户还停在这篇草稿，就把小节直接塞进本章问答，并刷新用量账本。 */
+  function emitUsageChanged() {
+    try { document.dispatchEvent(new CustomEvent('hp-usage')); } catch (e) {}
+  }
+  function fmtTok(n) {
+    n = Number(n) || 0;
+    return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function fmtMoney(v) {
+    v = Number(v) || 0;
+    if (v === 0) return '¥0';
+    if (v < 0.0001) return '¥' + v.toFixed(6);
+    if (v < 0.01) return '¥' + v.toFixed(4);
+    return '¥' + v.toFixed(3);
+  }
   function startAutoSections(book, chapter) {
     if (/\.github\.io$/i.test(location.hostname)) return;
     fetch('/api/auto-sections', {
@@ -710,13 +735,14 @@
         return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
       })
       .then(function (j) {
+        emitUsageChanged();
         if (!j || !j.ok) {
           if (j && j.code === 'no_key') {
-            toast('还没配置 DeepSeek Key：点右上角 ⚙ 设置里填一下，再到本章问答点「自动分节」', 4600);
+            toast('还没配置自动分节模型的 Key：点右上角 ⚙ 设置里填阿里云百炼 Key（默认用最便宜的 Qwen3.7-Flash），再到本章问答点「自动分节」', 5200);
           } else if (j && j.code === 'exists') {
             // 正常不会走到这里（新草稿本来就是空的）；撞上已有内容就留给用户手动确认
           } else {
-            toast('自动分节失败：' + ((j && j.error) || '未知原因') + '（音频和文字不受影响）', 4600);
+            toast('自动分节失败：' + ((j && j.error) || '未知原因') + '（音频和文字不受影响）', 5600);
           }
           return;
         }
@@ -724,10 +750,20 @@
         const sameBook = (S.book === book);
         const sameCh = sameBook && S.ch && Number(S.ch.meta.chapter) === Number(chapter);
         if (sameCh && window.HPQa) window.HPQa.setChapterItems(Number(chapter), items);
-        toast('自动分节好了：' + items.length + ' 节 · 按 W 查看本章问答', 3600);
+        let msg = '自动分节好了：' + items.length + ' 节 · ' + (j.model_label || j.model || 'AI') + ' · 按 W 查看本章问答';
+        if (j.usage && j.usage.total_tokens != null) {
+          msg += '（' + fmtTok(j.usage.total_tokens) + ' tokens · 缓存命中 ' +
+            Math.round((Number(j.usage.cache_hit_rate) || 0) * 100) + '% · ' + fmtMoney(j.usage.cost_cny) + '）';
+        }
+        if (j.fallback_used && Array.isArray(j.attempts)) {
+          const fail = j.attempts.filter(function (a) { return !a.ok && a.error; })[0];
+          if (fail) msg += ' ' + (fail.model_label || fail.model || '主模型') + ' 没成，已自动改用 ' + (j.model_label || j.model);
+        }
+        toast(msg, j.fallback_used ? 5600 : 4200);
       })
       .catch(function (e) {
-        toast('自动分节失败：' + ((e && e.message) ? e.message : '网络错误') + '（音频和文字不受影响）', 4200);
+        emitUsageChanged();
+        toast('自动分节失败：' + ((e && e.message) ? e.message : '网络错误') + '（音频和文字不受影响）', 4800);
       });
   }
 
@@ -2025,39 +2061,188 @@
   }
 
   /* ==================== 设置面板 ==================== */
+  let LLM_PUBLIC = null;
+
+  function providerHint(node, p, extra) {
+    if (!node) return;
+    if (!p) { node.textContent = ''; return; }
+    node.textContent = p.has_key
+      ? ('已配置 · 尾号 ' + (p.key_hint || '****') + (extra ? '；' + extra : ''))
+      : ('还没配置' + (extra ? '（' + extra + '）' : ''));
+  }
+
   function loadLlmConfig() {
-    if (!el.setDsSave || /\.github\.io$/i.test(location.hostname)) return;
+    if (!el.setLlmSave || /\.github\.io$/i.test(location.hostname)) return;
     fetch('/api/llm-config', { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j || !j.ok) return;
-        el.setDsModel.value = j.model || '';
-        el.setDsStatus.textContent = j.has_key ? ('已配置 · 尾号 ' + (j.key_hint || '****')) : '还没配置';
+        LLM_PUBLIC = j;
+        const sel = el.setLlmModel;
+        if (sel) {
+          sel.innerHTML = '';
+          const groups = {}, order = [];
+          (j.models || []).forEach(function (m) {
+            if (!groups[m.provider_label]) { groups[m.provider_label] = []; order.push(m.provider_label); }
+            groups[m.provider_label].push(m);
+          });
+          order.forEach(function (lbl) {
+            const og = document.createElement('optgroup');
+            og.label = lbl;
+            groups[lbl].forEach(function (m) {
+              const o = document.createElement('option');
+              o.value = m.provider + '|' + m.model;
+              o.textContent = (m.provider_label ? m.provider_label + ' · ' : '') + m.label + (m.has_key ? '' : '（未配置 Key）');
+              og.appendChild(o);
+            });
+            sel.appendChild(og);
+          });
+          const act = j.active || {};
+          sel.value = (act.provider || '') + '|' + (act.model || '');
+          const refreshModelHint = function () {
+            const cur = (LLM_PUBLIC.models || []).find(function (m) { return m.provider + '|' + m.model === sel.value; }) || {};
+            if (el.setLlmModelHint) {
+              el.setLlmModelHint.textContent = cur.price_note
+                ? ('当前选择：' + cur.provider_label + ' · ' + cur.label + '；' + cur.price_note + (cur.has_key ? '' : '；这个服务商还没填 Key'))
+                : '';
+            }
+          };
+          sel.onchange = refreshModelHint;
+          refreshModelHint();
+        }
+        if (el.setLlmFallback) el.setLlmFallback.checked = !!j.auto_fallback;
+        const ps = j.providers || {};
+        providerHint(el.setBailianHint, ps.bailian, 'Qwen 和 GLM 共用这一个 Key');
+        providerHint(el.setDsHint, ps.deepseek, '');
+        providerHint(el.setBaiduHint, ps.baidu, '文心系列需要单独的千帆 Key');
+        const act = j.active || {};
+        if (el.setDsStatus) {
+          el.setDsStatus.textContent = '当前主模型：' + (act.label || act.model || '未设置') +
+            (act.provider_label ? '（' + act.provider_label + '）' : '');
+        }
+        loadUsage();
       })
-      .catch(function () { el.setDsStatus.textContent = '读取配置失败'; });
+      .catch(function () { if (el.setDsStatus) el.setDsStatus.textContent = '读取模型设置失败'; });
   }
 
   function saveLlmConfig() {
-    if (!el.setDsSave) return;
-    el.setDsSave.disabled = true;
-    el.setDsStatus.textContent = '保存中…';
+    if (!el.setLlmSave) return;
+    const val = el.setLlmModel ? el.setLlmModel.value : '';
+    const parts = val.split('|');
+    if (parts.length !== 2) { toast('请先选择一个主模型', 3200); return; }
+    el.setLlmSave.disabled = true;
+    if (el.setDsStatus) el.setDsStatus.textContent = '保存中…';
+    const providers = {};
+    if (el.setBailianKey && el.setBailianKey.value.trim()) providers.bailian = { api_key: el.setBailianKey.value.trim() };
+    if (el.setDsKey && el.setDsKey.value.trim()) providers.deepseek = { api_key: el.setDsKey.value.trim() };
+    if (el.setBaiduKey && el.setBaiduKey.value.trim()) providers.baidu = { api_key: el.setBaiduKey.value.trim() };
     fetch('/api/llm-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        api_key: el.setDsKey ? el.setDsKey.value.trim() : '',
-        model: el.setDsModel ? el.setDsModel.value.trim() : ''
+        active: { provider: parts[0], model: parts[1] },
+        auto_fallback: !!(el.setLlmFallback && el.setLlmFallback.checked),
+        providers: providers
       })
     })
       .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }); })
       .then(function (j) {
         if (!j || !j.ok) throw new Error((j && j.error) || '保存失败');
+        if (el.setBailianKey) el.setBailianKey.value = '';
         if (el.setDsKey) el.setDsKey.value = '';
-        el.setDsStatus.textContent = j.has_key ? ('已保存 · 尾号 ' + (j.key_hint || '****')) : '还没配置';
-        toast('DeepSeek 设置已保存到本机');
+        if (el.setBaiduKey) el.setBaiduKey.value = '';
+        LLM_PUBLIC = j;
+        toast('模型设置已保存到本机');
+        loadLlmConfig();
       })
-      .catch(function (e) { toast((e && e.message) ? e.message : '保存失败', 3600); el.setDsStatus.textContent = '保存失败'; })
-      .then(function () { el.setDsSave.disabled = false; });
+      .catch(function (e) {
+        toast((e && e.message) ? e.message : '保存失败', 3800);
+        if (el.setDsStatus) el.setDsStatus.textContent = '保存失败';
+      })
+      .then(function () { el.setLlmSave.disabled = false; });
+  }
+
+  function usageCard(title, d, note) {
+    d = d || {};
+    const box = document.createElement('div');
+    box.className = 'usage-card';
+    const k = document.createElement('div'); k.className = 'usage-k'; k.textContent = title;
+    const v = document.createElement('div'); v.className = 'usage-v'; v.textContent = fmtMoney(d.cost_cny);
+    const l1 = document.createElement('div'); l1.className = 'usage-d';
+    l1.textContent = (Number(d.requests) || 0) + ' 次' + (Number(d.failed) ? '（失败 ' + d.failed + '）' : '');
+    const l2 = document.createElement('div'); l2.className = 'usage-d';
+    l2.textContent = '输入 ' + fmtTok(d.prompt_tokens) + ' · 输出 ' + fmtTok(d.completion_tokens) + ' tokens';
+    const l3 = document.createElement('div'); l3.className = 'usage-d';
+    const pct = Math.round((Number(d.cache_hit_rate) || 0) * 100);
+    l3.textContent = '缓存命中 ' + fmtTok(d.cache_hit_tokens) + '（' + pct + '%）';
+    box.appendChild(k); box.appendChild(v); box.appendChild(l1); box.appendChild(l2); box.appendChild(l3);
+    if (note) {
+      const l4 = document.createElement('div'); l4.className = 'usage-d dim';
+      l4.textContent = note;
+      box.appendChild(l4);
+    }
+    return box;
+  }
+
+  function renderUsage(j) {
+    if (!el.usageStats) return;
+    el.usageStats.innerHTML = '';
+    el.usageStats.appendChild(usageCard('今天 · ' + (j.today && j.today.date ? j.today.date.slice(5) : ''), j.today));
+    el.usageStats.appendChild(usageCard('本周', j.week));
+    el.usageStats.appendChild(usageCard('本月 · ' + (j.month && j.month.key ? j.month.key : ''), j.month));
+    const all = j.all || {};
+    el.usageStats.appendChild(usageCard('累计', all));
+    if (!el.usageRecent) return;
+    el.usageRecent.innerHTML = '';
+    const recent = Array.isArray(j.recent) ? j.recent.slice(0, 10) : [];
+    if (!recent.length) {
+      const p = document.createElement('p');
+      p.className = 'dim tiny usage-empty';
+      p.textContent = '还没有调用记录。让模型自动分节一次后，这里会出现 token、缓存命中、费用和耗时。';
+      el.usageRecent.appendChild(p);
+      return;
+    }
+    recent.forEach(function (r) {
+      const row = document.createElement('div');
+      row.className = 'usage-row' + (r.ok ? '' : ' failed');
+      const top = document.createElement('div'); top.className = 'usage-row-top';
+      const left = document.createElement('span'); left.className = 'usage-row-name';
+      const ts = String(r.ts || '');
+      const hm = ts.length >= 16 ? ts.slice(11, 16) : ts;
+      left.textContent = (r.ok ? '✓ ' : '✗ ') + hm + ' · ' + (r.model_label || r.model || '未知模型') + (r.provider_label ? '（' + r.provider_label + '）' : '');
+      const right = document.createElement('span'); right.className = 'usage-row-cost';
+      right.textContent = fmtMoney(r.cost_cny);
+      top.appendChild(left); top.appendChild(right);
+      const det = document.createElement('div'); det.className = 'usage-row-detail';
+      let dtxt = '输入 ' + fmtTok(r.prompt_tokens) + '（缓存命中 ' + fmtTok(r.cache_hit_tokens) + ' / ' +
+        Math.round((Number(r.cache_hit_rate) || 0) * 100) + '%） · 输出 ' + fmtTok(r.completion_tokens) +
+        ' · 总 ' + fmtTok(r.total_tokens) + ' tokens';
+      if (r.latency_ms != null) dtxt += ' · ' + (Number(r.latency_ms) / 1000).toFixed(2) + 's';
+      det.textContent = dtxt;
+      row.appendChild(top); row.appendChild(det);
+      if (!r.ok && r.error) {
+        const er = document.createElement('div'); er.className = 'usage-row-err';
+        er.textContent = '失败原因：' + r.error;
+        row.appendChild(er);
+      }
+      el.usageRecent.appendChild(row);
+    });
+  }
+
+  function loadUsage() {
+    if (!el.usageStats || /\.github\.io$/i.test(location.hostname)) return;
+    fetch('/api/usage?days=30', { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok) return;
+        renderUsage(j);
+      })
+      .catch(function () {
+        el.usageStats.innerHTML = '';
+        const p = document.createElement('p'); p.className = 'dim tiny';
+        p.textContent = '读取用量失败，稍后再点「刷新用量」试试';
+        el.usageStats.appendChild(p);
+      });
   }
 
   function openPanel() {
@@ -3376,7 +3561,11 @@
     });
     window.addEventListener('scroll', hideActs, true);
 
-    if (el.setDsSave) el.setDsSave.addEventListener('click', saveLlmConfig);
+    if (el.setLlmSave) el.setLlmSave.addEventListener('click', saveLlmConfig);
+    if (el.usageRefresh) el.usageRefresh.addEventListener('click', loadUsage);
+    document.addEventListener('hp-usage', function () {
+      if (el.panel && !el.panel.classList.contains('hidden')) loadUsage();
+    });
     el.exportBtn.addEventListener('click', doExport);
     el.importBtn.addEventListener('click', function () { el.importFile.click(); });
     el.importFile.addEventListener('change', function () {

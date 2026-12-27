@@ -30,7 +30,7 @@ window.HPQa = (function () {
   var listOpen = false;
   var postTimer = null;
   var saveTimer = null;
-  var autoBusy = false;          // 正在让 DeepSeek 自动分节
+  var autoBusy = false;          // 正在让 AI 模型自动分节
   var autoPending = null;        // 等待用户二次确认后的动作
 
   var el = {
@@ -146,7 +146,7 @@ window.HPQa = (function () {
           a: ans.a,
           explain: ans.explain
         };
-        if (it.kind === 'toc') item.kind = 'toc';   // DeepSeek 自动分节的小节（不是人工问答）
+        if (it.kind === 'toc') item.kind = 'toc';   // 自动分节的小节（不是人工问答）
         items.push(item);
       });
       items.sort(bySi);
@@ -266,10 +266,10 @@ window.HPQa = (function () {
     if (!show) return;
     var n = chapter == null ? 0 : countOf(chapter);
     el.autoBtn.disabled = autoBusy;
-    el.autoBtn.textContent = autoBusy ? '正在自动分节…' : (n ? '♻ 重新自动分节' : '✨ 自动分节（DeepSeek）');
+    el.autoBtn.textContent = autoBusy ? '正在自动分节…' : (n ? '♻ 重新自动分节' : '✨ 自动分节');
     el.autoBtn.title = n
       ? ('这一章已有 ' + n + ' 条问答；重新自动分节会先让你确认，确认后才会覆盖')
-      : '让 DeepSeek 按内容把本章自动分成若干小节';
+      : '让 AI 模型按内容把本章自动分成若干小节';
   }
 
   function setAutoStatus(msg) {
@@ -294,7 +294,7 @@ window.HPQa = (function () {
     if (!arr.length) {
       var p = document.createElement('p');
       p.className = 'qa-list-empty';
-      p.textContent = '这一章还没有问答。点上面的「✨ 自动分节（DeepSeek）」，可以根据正文自动分出小节目录；也可以按住 Ctrl（或 ⌘）点一句，选「问 · 开头 Q」，再在回答最后一句选「答 · 结尾 1」。';
+      p.textContent = '这一章还没有问答。点上面的「✨ 自动分节」，可以根据正文自动分出小节目录（默认用便宜的 Qwen3.7-Flash，失败会自动换模型）；也可以按住 Ctrl（或 ⌘）点一句，选「问 · 开头 Q」，再在回答最后一句选「答 · 结尾 1」。';
       el.listBody.appendChild(p);
       return;
     }
@@ -360,7 +360,7 @@ window.HPQa = (function () {
     if (activeId !== hit.id) markCurrent(hit.id, true);
   }
 
-  /* 把某个小节内容换成 DeepSeek 自动分节的结果（同时更新本地缓存与界面） */
+  /* 把某个小节内容换成自动分节的结果（同时更新本地缓存与界面） */
   function setChapterItems(ch, items) {
     var k = chapterKey(ch);
     var oldTitle = (DOC.chapters && DOC.chapters[k] && DOC.chapters[k].title) || '';
@@ -597,7 +597,7 @@ window.HPQa = (function () {
     HOOKS.toast('已删除这条问答');
   }
 
-  /* ---------------- 自动分节（DeepSeek） ---------------- */
+  /* ---------------- 自动分节（多模型 AI） ---------------- */
   function closeConfirm() {
     autoPending = null;
     if (el.confirm) el.confirm.classList.add('hidden');
@@ -608,16 +608,40 @@ window.HPQa = (function () {
     autoPending = onOk;
     el.confirmText.textContent =
       '这一章已经有 ' + count + ' 条问答（可能是你手动写的问答，也可能是之前自动分的小节）。\n\n' +
-      '重新自动分节会用 DeepSeek 新生成的小节，替换掉本章全部问答；原来的内容不会保留，也不能恢复。\n\n' +
+      '重新自动分节会用 AI 模型新生成的小节，替换掉本章全部问答；原来的内容不会保留，也不能恢复。\n\n' +
       '确定要继续吗？';
     el.confirm.classList.remove('hidden');
     setTimeout(function () { try { el.confirmCancel.focus(); } catch (e) {} }, 30);
   }
 
+  function fmtInt(n) {
+    n = Number(n) || 0;
+    return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function fmtCost(v) {
+    v = Number(v) || 0;
+    if (v === 0) return '¥0';
+    if (v < 0.0001) return '¥' + v.toFixed(6);
+    if (v < 0.01) return '¥' + v.toFixed(4);
+    return '¥' + v.toFixed(3);
+  }
+  function fmtUsage(u) {
+    if (!u || typeof u !== 'object') return '';
+    var parts = [fmtInt(u.total_tokens) + ' tokens'];
+    var hitPct = Math.round((Number(u.cache_hit_rate) || 0) * 100);
+    parts.push('缓存命中 ' + fmtInt(u.cache_hit_tokens) + '（' + hitPct + '%）');
+    parts.push(fmtCost(u.cost_cny));
+    if (u.latency_ms != null) parts.push((Number(u.latency_ms) / 1000).toFixed(1) + 's');
+    return parts.join(' · ');
+  }
+  function usageEvent() {
+    try { document.dispatchEvent(new CustomEvent('hp-usage')); } catch (e) {}
+  }
+
   function autoSectionRequest(force) {
     if (autoBusy || chapter == null || !LOCAL || !bookId) return;
     autoBusy = true;
-    setAutoStatus('正在让 DeepSeek 分节…');
+    setAutoStatus('正在让 AI 模型分节…');
     updateAutoUI();
     var reqCh = Number(chapter);
     fetch('/api/auto-sections', {
@@ -643,15 +667,36 @@ window.HPQa = (function () {
         setChapterItems(reqCh, items);
         autoBusy = false;
         updateAutoUI();
-        setAutoStatus('已分成 ' + items.length + ' 节');
-        HOOKS.toast('自动分节好了：' + items.length + ' 节');
+        var modelName = j.model_label || j.model || '';
+        var u = j.usage || null;
+        var st = '已分成 ' + items.length + ' 节';
+        if (modelName) st += ' · ' + modelName;
+        var us = fmtUsage(u);
+        if (us) st += ' · ' + us;
+        if (j.fallback_used && Array.isArray(j.attempts)) {
+          var fail = j.attempts.filter(function (a) { return !a.ok && a.error; })[0];
+          if (fail) st += '（' + (fail.model_label || fail.model || '主模型') + ' 没成，已自动换模型）';
+        }
+        setAutoStatus(st);
+        var tmsg = '自动分节好了：' + items.length + ' 节';
+        if (modelName) tmsg += ' · ' + modelName;
+        if (u && u.total_tokens != null) {
+          tmsg += ' · ' + fmtInt(u.total_tokens) + ' tokens · 缓存命中 ' + Math.round((Number(u.cache_hit_rate) || 0) * 100) + '% · ' + fmtCost(u.cost_cny);
+        }
+        if (j.fallback_used) {
+          var fail2 = Array.isArray(j.attempts) ? j.attempts.filter(function (a) { return !a.ok && a.error; })[0] : null;
+          if (fail2) tmsg += '（' + (fail2.model_label || fail2.model || '主模型') + ' 没成，已自动改用 ' + modelName + '）';
+        }
+        HOOKS.toast(tmsg, j.fallback_used ? 5600 : 4000);
+        usageEvent();
       })
       .catch(function (e) {
         autoBusy = false;
         updateAutoUI();
         setAutoStatus('');
+        usageEvent();
         var msg = (e && e.message) ? e.message : '自动分节失败，请再试一次';
-        HOOKS.toast(msg, 4200);
+        HOOKS.toast(msg, 5600);
       });
   }
 

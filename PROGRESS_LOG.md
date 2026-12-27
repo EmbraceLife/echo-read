@@ -389,3 +389,16 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **前端**：`js/qa.js` 保留 `toc` 类型、自动按钮按条数切换文案、二次确认弹窗、自动小节不进正文「问/答」标签、点条目复用原有 `focusQa` 聚焦（读完本节自动停、重读/循环 3 遍只针对本节）；`followSentence` 让播放进入新小节时右侧目录高亮跟随；标题可在编辑面板里改。`js/app.js` 粘贴生成成功后先切新草稿开播、后台请求自动分节，分好回填本章问答；⚙ 设置新增 DeepSeek Key / 模型配置。
 - **验证**：`python3 -m py_compile serve.py`、`node --check js/app.js` / `js/qa.js` 通过；本地 mock DeepSeek + 无头 Chrome 测通：空问答直接分节、已有问答先确认/取消不请求/确认后覆盖、点击小节跳转开播、方向键跨节目录高亮跟随、设置读写 Key；另以真实 DeepSeek 跑通 39 句草稿分出 7 节；粘贴流程模拟（延后 3 秒返回分节）实测 0.26 秒先开播、3.06 秒目录回填。
 - **安全 / 同步**：`data/llm_config.json` 已加入 `sync_public.sh` 敏感自检；`js/qa.js` 加入公开代码白名单。测试全部在 `/tmp` 副本，真实草稿和 `qa.json` 未改；8793 已重启加载新服务。
+
+
+---
+
+## 阶段 34 · 自动分节升级：多服务商 / 多模型可选、默认 Qwen3.7-Flash、失败自动兜底 + 用量费用账本
+
+- **默认与兜底**：新增多服务商配置，默认主模型改为最便宜的**阿里云百炼 Qwen3.7-Flash**；失败时按 `Qwen3.7-Flash → Qwen3.8-Flash → GLM-5.3-Flash（百炼）→ DeepSeek 4.1 Flash → 文心 5.5 Flash Preview（百度千帆）` 自动切换，没填 Key 的跳过；可关「失败自动换模型」。不再把 DeepSeek 作为默认首选。
+- **接入服务商**：阿里云百炼（DashScope compatible-mode）一个 Key 同时支持 Qwen3.7-Flash、Qwen3.8-Flash、`ZHIPU/GLM-5.3-Flash`；DeepSeek 保留；新增百度千帆（`https://qianfan.baidubce.com/v2`，`ernie-5.5-flash-preview`，需单独千帆 Key）。实测百炼 Qwen3.7/3.8 可调通；GLM-5.3-Flash 当前账号返回「产品未开通」，代码给出友好提示并自动跳下一个模型；百度千帆留好输入框，等填入 Key 后可用。
+- **后端**：`serve.py` 把写死的 `deepseek_sections()` 重写为通用 `_call_one_model` + `sections_with_fallback`，按服务商构造 payload（DeepSeek `thinking:disabled`、Qwen `enable_thinking:false`、`response_format:json_object`），支持模型返回格式校验、400 去 `response_format` 重试、错误友好化；`POST /api/auto-sections` 响应新增 `provider / model / model_label / usage / attempts / fallback_used`；`GET/POST /api/llm-config` 升级为多服务商结构并兼容旧 DeepSeek 配置；新增 `GET /api/usage?days=30`。
+- **用量账本**：仿健康管家，每次模型调用（成功/失败都记）写入本机 `data/usage/YYYY-MM-DD.jsonl`：服务商、模型、prompt/completion/total tokens、缓存命中/未命中 token、命中率、实际单价、估算费用（人民币）、耗时、失败原因、book/chapter/attempt。价格：百炼 Qwen3.7 阶梯（≤32K 0.2/0.8/缓存 0.04；≤256K 0.6/2.4/0.12；≤1M 1.2/4.8/0.24），Qwen3.8 0.8/2.7/0.1，GLM 0.8/2.8/0.23；DeepSeek 2.0/8.0/0.04 高峰原价其余半价；百度 2.0/8.0/0.2 每天 8–22 点原价其余半价（单位：元/百万 token）。
+- **前端**：⚙ 设置区改为多模型下拉 + 「失败自动换模型」开关 + 阿里云百炼/DeepSeek/百度千帆三个 Key 输入框（只显示尾号提示，留空保留旧 Key）+ 用量面板（今天/本周/本月/累计四张卡片 + 最近 10 次调用明细：模型、成功/失败、tokens、缓存命中率、费用、耗时、失败原因 + 刷新按钮）。自动分节按钮统一叫「✨ 自动分节 / ♻ 重新自动分节」；成功回执显示实际模型、tokens、缓存命中率、估算费用，降级时明确提示哪个模型没成、已自动换成哪个；重新分节二次确认文案同步改为「AI 模型」。
+- **验证**：`py_compile` / `node --check` 通过；临时副本 `/tmp/echo_test_multi` + 8892 + 无头 Chrome 实测：默认 Qwen3.7-Flash 对 39 句草稿分出 7 节（1312 输入 + 149 输出 tokens，费用 ¥0.000382，2.06s），ledger 写入 1 条；GLM 作主模型时自动降级到 Qwen3.7-Flash，ledger 记 1 条 GLM 未开通失败（¥0）+ 1 条 Qwen 成功，前端状态和 toast 都显示降级来源；「重新自动分节」先弹确认、取消不动、确认后覆盖；设置下拉 5 个模型、Key 状态尾号、用量卡片和最近明细渲染正常，UI 切到 Qwen3.8 保存再切回 Qwen3.7 生效，无 JS 异常。真实草稿与 `qa.json` 未改；测试后临时服务/无头 Chrome 清理。
+- **真实配置 / 同步**：EchoRead 自己的 `data/llm_config.json` 迁移为新结构（`active=qwen3.7-flash`，`auto_fallback=true`，百炼 Key 由健康管家复制一份、DeepSeek Key 保留，权限 600，不打印明文）；`sync_public.sh` 自检新增 `data/usage`，README 同步更新；公开仓库已同步、提交、推送到 `EmbraceLife/echo-read`；8793 已重启加载新 `serve.py`。

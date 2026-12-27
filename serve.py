@@ -22,6 +22,9 @@ import shutil
 import subprocess
 import time
 import mimetypes
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, parse_qs
 from urllib.request import Request as UrlRequest, urlopen as urlopen_req
 from urllib.error import HTTPError as UrlHTTPError
@@ -67,14 +70,87 @@ PASTE_VOICES = {
 PASTE_MAX_CHARS = 30000          # 清洗前上限（清洗后 2 万字，防止一下贴一本书）
 PASTE_TIMEOUT = 900              # 秒；超长文本联网合成最多等 15 分钟
 
-# ---------- 自动分节（DeepSeek → 本章问答目录） ----------
+# ---------- 自动分节（多模型自动切换 + 用量/费用账本 → 本章问答目录） ----------
 # Key 只存本机 data/llm_config.json（权限 600，不进公开仓库 / 不同步）；与健康管家互不影响。
+# 模型调用记录只存本机 data/usage/YYYY-MM-DD.jsonl，同样不进公开仓库。
 LLM_CONFIG_PATH = os.path.join(ROOT, "data", "llm_config.json")
-LLM_DEFAULTS = {
-    "deepseek_api_key": "",
-    "model": "deepseek-flash",
-    "base_url": "https://api.deepseek.com",
+USAGE_DIR = os.path.join(ROOT, "data", "usage")
+USAGE_LOCK = threading.Lock()
+BJ_TZ = timezone(timedelta(hours=8))
+
+# 服务商与模型预设：价格一律是「元 / 百万 token」。
+# 默认主模型是最便宜的 qwen3.7-flash；失败时按 LLM_PRIORITY 顺序换下一个有 Key 的模型。
+LLM_PROVIDERS = {
+    "bailian": {
+        "label": "阿里云百炼",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "env_keys": ("DASHSCOPE_API_KEY",),
+        "models": {
+            "qwen3.7-flash": {
+                "label": "通义千问 3.7 Flash",
+                "pricing_tiers": [
+                    {"max_input": 32000, "pricing": {"cache_hit": 0.04, "cache_miss": 0.2, "output": 0.8}},
+                    {"max_input": 256000, "pricing": {"cache_hit": 0.12, "cache_miss": 0.6, "output": 2.4}},
+                    {"max_input": 1000000, "pricing": {"cache_hit": 0.24, "cache_miss": 1.2, "output": 4.8}},
+                ],
+                "max_tokens": 2500,
+                "qwen_thinking": False,
+            },
+            "qwen3.8-flash": {
+                "label": "通义千问 3.8 Flash",
+                "pricing": {"cache_hit": 0.1, "cache_miss": 0.8, "output": 2.7},
+                "max_tokens": 3000,
+                "qwen_thinking": False,
+            },
+            "ZHIPU/GLM-5.3-Flash": {
+                "label": "GLM-5.3-Flash（百炼）",
+                "pricing": {"cache_hit": 0.23, "cache_miss": 0.8, "output": 2.8},
+                "max_tokens": 4096,
+            },
+        },
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "env_keys": ("DEEPSEEK_API_KEY",),
+        "models": {
+            "deepseek-flash": {
+                "label": "DeepSeek 4.1 Flash",
+                "pricing": {"cache_hit": 0.04, "cache_miss": 2.0, "output": 8.0},
+                "peak": "deepseek",
+                "max_tokens": 2500,
+                "deepseek_thinking": False,
+            },
+        },
+    },
+    "baidu": {
+        "label": "百度千帆",
+        "base_url": "https://qianfan.baidubce.com/v2",
+        "env_keys": ("QIANFAN_API_KEY", "BAIDU_API_KEY"),
+        "models": {
+            "ernie-5.5-flash-preview": {
+                "label": "文心 5.5 Flash Preview",
+                "pricing": {"cache_hit": 0.2, "cache_miss": 2.0, "output": 8.0},
+                "peak": "baidu",
+                "max_tokens": 4096,
+            },
+        },
+    },
 }
+
+LLM_PRIORITY = [
+    ("bailian", "qwen3.7-flash"),
+    ("bailian", "qwen3.8-flash"),
+    ("bailian", "ZHIPU/GLM-5.3-Flash"),
+    ("deepseek", "deepseek-flash"),
+    ("baidu", "ernie-5.5-flash-preview"),
+]
+
+LLM_DEFAULTS = {
+    "active": {"provider": "bailian", "model": "qwen3.7-flash"},
+    "auto_fallback": True,
+}
+
 AUTO_SECTIONS_SYSTEM = """你是朗读文章的目录编辑。用户会给出带句子编号的全文，请按内容把全文分成若干小节，给每节起一个简短、具体、适合点击跳转的中文标题。
 
 只输出一个 JSON 对象，格式严格为：
@@ -89,20 +165,90 @@ AUTO_SECTIONS_SYSTEM = """你是朗读文章的目录编辑。用户会给出带
 6. 不要输出 Markdown、代码围栏、解释文字，只输出 JSON。"""
 
 
+def _default_llm_config():
+    return {
+        "active": dict(LLM_DEFAULTS["active"]),
+        "auto_fallback": True,
+        "providers": {
+            name: {"api_key": "", "base_url": p["base_url"]}
+            for name, p in LLM_PROVIDERS.items()
+        },
+    }
+
+
+def _model_spec(provider, model):
+    p = LLM_PROVIDERS.get(provider)
+    if not isinstance(p, dict):
+        return None
+    m = (p.get("models") or {}).get(model)
+    return m if isinstance(m, dict) else None
+
+
+def _provider_label(provider):
+    return (LLM_PROVIDERS.get(provider) or {}).get("label") or provider
+
+
+def _model_label(provider, model):
+    spec = _model_spec(provider, model) or {}
+    return spec.get("label") or model
+
+
+def _normalize_base_url(url, provider):
+    url = str(url or "").strip().rstrip("/")
+    if url.startswith("http://") or url.startswith("https://"):
+        return url
+    return LLM_PROVIDERS[provider]["base_url"]
+
+
 def load_llm_config():
-    """读本机 DeepSeek 配置；文件没有就用默认值，环境变量 DEEPSEEK_API_KEY 可兜底。"""
-    cfg = dict(LLM_DEFAULTS)
+    """读本机多服务商配置；兼容最早的 DeepSeek 单模型旧文件，缺的字段用默认值补齐。"""
+    cfg = _default_llm_config()
+    raw = {}
     try:
         with open(LLM_CONFIG_PATH, encoding="utf-8") as f:
-            raw = json.load(f)
-        if isinstance(raw, dict):
-            for k in cfg:
-                if isinstance(raw.get(k), str):
-                    cfg[k] = raw[k].strip()
+            got = json.load(f)
+        if isinstance(got, dict):
+            raw = got
     except Exception:
         pass
-    if not cfg.get("deepseek_api_key"):
-        cfg["deepseek_api_key"] = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+
+    raw_prov = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
+    legacy_ds_key = raw.get("deepseek_api_key") if isinstance(raw.get("deepseek_api_key"), str) else ""
+    for name, pdefault in LLM_PROVIDERS.items():
+        r = raw_prov.get(name) if isinstance(raw_prov.get(name), dict) else {}
+        key = r.get("api_key") if isinstance(r.get("api_key"), str) else ""
+        base = r.get("base_url") if isinstance(r.get("base_url"), str) else ""
+        if name == "deepseek":
+            if not key and legacy_ds_key:
+                key = legacy_ds_key
+            if not base and isinstance(raw.get("base_url"), str):
+                base = raw.get("base_url")
+        cfg["providers"][name]["api_key"] = (key or "").strip()
+        cfg["providers"][name]["base_url"] = _normalize_base_url(base, name)
+
+    active = raw.get("active")
+    if isinstance(active, dict) and _model_spec(active.get("provider"), active.get("model")):
+        cfg["active"] = {"provider": active["provider"], "model": active["model"]}
+    elif isinstance(active, str) and "/" in active:
+        prov, model = active.split("/", 1)
+        if _model_spec(prov, model):
+            cfg["active"] = {"provider": prov, "model": model}
+    elif isinstance(raw.get("model"), str) and _model_spec("deepseek", raw.get("model")):
+        # 旧文件只有 DeepSeek 单模型：沿用原来的 DeepSeek 选择；全新配置则默认 qwen3.7-flash
+        cfg["active"] = {"provider": "deepseek", "model": raw.get("model")}
+
+    if isinstance(raw.get("auto_fallback"), bool):
+        cfg["auto_fallback"] = raw["auto_fallback"]
+
+    # 环境变量兜底（只在本地没存 Key 时生效）
+    for name, p in LLM_PROVIDERS.items():
+        if cfg["providers"][name]["api_key"]:
+            continue
+        for env_name in p.get("env_keys") or ():
+            v = (os.environ.get(env_name) or "").strip()
+            if v:
+                cfg["providers"][name]["api_key"] = v
+                break
     return cfg
 
 
@@ -119,17 +265,249 @@ def save_llm_config(cfg):
     os.replace(tmp, LLM_CONFIG_PATH)
 
 
+def _price_note(spec):
+    if spec.get("pricing_tiers"):
+        t0 = spec["pricing_tiers"][0]["pricing"]
+        note = "输入 ¥%s / 输出 ¥%s，缓存命中 ¥%s（≤32K，元/百万 token，阶梯价）" % (
+            t0.get("cache_miss"), t0.get("output"), t0.get("cache_hit"))
+    else:
+        pr = spec.get("pricing") or {}
+        note = "输入 ¥%s / 输出 ¥%s，缓存命中 ¥%s（元/百万 token）" % (
+            pr.get("cache_miss"), pr.get("output"), pr.get("cache_hit"))
+    if spec.get("peak") == "deepseek":
+        note += "；高峰价，空闲半价"
+    elif spec.get("peak") == "baidu":
+        note += "；高峰 8–22 点，空闲半价"
+    return note
+
+
 def llm_public(cfg):
-    key = (cfg.get("deepseek_api_key") or "").strip()
+    """给前端看的配置（不返回明文 Key）。"""
+    models = []
+    for prov, model in LLM_PRIORITY:
+        spec = _model_spec(prov, model) or {}
+        pc = (cfg.get("providers") or {}).get(prov) or {}
+        key = (pc.get("api_key") or "").strip()
+        models.append({
+            "provider": prov,
+            "provider_label": _provider_label(prov),
+            "model": model,
+            "label": _model_label(prov, model),
+            "has_key": bool(key),
+            "price_note": _price_note(spec),
+            "active": bool((cfg.get("active") or {}).get("provider") == prov and (cfg.get("active") or {}).get("model") == model),
+        })
+    providers = {}
+    for name, p in LLM_PROVIDERS.items():
+        pc = (cfg.get("providers") or {}).get(name) or {}
+        key = (pc.get("api_key") or "").strip()
+        providers[name] = {
+            "label": _provider_label(name),
+            "base_url": pc.get("base_url") or p["base_url"],
+            "has_key": bool(key),
+            "key_hint": key[-4:] if len(key) >= 4 else "",
+        }
+    act = cfg.get("active") or dict(LLM_DEFAULTS["active"])
+    ap = act.get("provider")
+    am = act.get("model")
+    active_key = (((cfg.get("providers") or {}).get(ap) or {}).get("api_key") or "").strip()
     return {
         "ok": True,
-        "has_key": bool(key),
-        "key_hint": key[-4:] if len(key) >= 4 else "",
-        "model": cfg.get("model") or LLM_DEFAULTS["model"],
-        "base_url": cfg.get("base_url") or LLM_DEFAULTS["base_url"],
+        "active": {"provider": ap, "model": am, "provider_label": _provider_label(ap), "label": _model_label(ap, am)},
+        "auto_fallback": bool(cfg.get("auto_fallback", True)),
+        "models": models,
+        "providers": providers,
+        # 兼容旧字段：指向当前主模型
+        "has_key": bool(active_key),
+        "key_hint": active_key[-4:] if len(active_key) >= 4 else "",
+        "model": am,
+        "base_url": (((cfg.get("providers") or {}).get(ap) or {}).get("base_url") or ""),
     }
 
 
+# ───────────────────────────── 模型用量与费用账本 ─────────────────────────────
+def _bj_now():
+    return datetime.now(BJ_TZ)
+
+
+def _now_iso():
+    return _bj_now().replace(microsecond=0).isoformat()
+
+
+def _is_peak(kind, t=None):
+    t = t or _bj_now()
+    if kind == "deepseek":
+        # 北京时间周一至周五 9:00-12:00、14:00-18:00（法定节假日未单独判断）
+        return t.weekday() < 5 and ((9 <= t.hour < 12) or (14 <= t.hour < 18))
+    if kind == "baidu":
+        # 百度千帆：每天 8:00-22:00 高峰，其余半价
+        return 8 <= t.hour < 22
+    return True
+
+
+def _pricing_for(provider, model, prompt_tokens, t=None):
+    spec = _model_spec(provider, model) or {}
+    base = None
+    if spec.get("pricing_tiers"):
+        tiers = spec["pricing_tiers"]
+        chosen = tiers[-1]
+        for tier in tiers:
+            if prompt_tokens <= tier.get("max_input", 0):
+                chosen = tier
+                break
+        base = chosen.get("pricing") or {}
+    if base is None:
+        base = spec.get("pricing") or {}
+    out = {k: float(base.get(k, 0) or 0) for k in ("cache_hit", "cache_miss", "output")}
+    peak = spec.get("peak")
+    if peak and not _is_peak(peak, t):
+        out = {k: round(v / 2, 6) for k, v in out.items()}
+    return out
+
+
+def _parse_usage(raw):
+    usage = raw if isinstance(raw, dict) else {}
+    try:
+        prompt = int(usage.get("prompt_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or 0)
+        hit = usage.get("prompt_cache_hit_tokens")
+        if hit is None:
+            det = usage.get("prompt_tokens_details")
+            if isinstance(det, dict):
+                hit = det.get("cached_tokens")
+        hit = int(hit or 0)
+        raw_miss = usage.get("prompt_cache_miss_tokens")
+        miss = int(raw_miss) if raw_miss is not None else max(prompt - hit, 0)
+        if hit < 0:
+            hit = 0
+        if prompt and hit > prompt:
+            hit = prompt
+        if miss < 0:
+            miss = 0
+        if prompt and miss > max(prompt - hit, 0):
+            miss = max(prompt - hit, 0)
+        total = int(usage.get("total_tokens") or (prompt + completion))
+    except Exception:
+        prompt = completion = hit = miss = total = 0
+    return {"prompt_tokens": prompt, "completion_tokens": completion,
+            "cache_hit_tokens": hit, "cache_miss_tokens": miss, "total_tokens": total}
+
+
+def record_usage(purpose, provider, model, usage=None, ok=True, error=None, latency_ms=None, meta=None):
+    """记一次模型调用：服务商、模型、tokens、缓存命中、实际单价、估算费用。"""
+    t = _bj_now()
+    u = _parse_usage(usage)
+    pr = _pricing_for(provider, model, u["prompt_tokens"], t)
+    cost = round((u["cache_hit_tokens"] * pr.get("cache_hit", 0)
+                  + u["cache_miss_tokens"] * pr.get("cache_miss", 0)
+                  + u["completion_tokens"] * pr.get("output", 0)) / 1_000_000, 6)
+    rec = {
+        "id": "use-" + uuid.uuid4().hex[:12],
+        "ts": t.replace(microsecond=0).isoformat(),
+        "purpose": purpose,
+        "provider": provider,
+        "provider_label": _provider_label(provider),
+        "model": model,
+        "model_label": _model_label(provider, model),
+        "ok": bool(ok),
+        "prompt_tokens": u["prompt_tokens"],
+        "completion_tokens": u["completion_tokens"],
+        "cache_hit_tokens": u["cache_hit_tokens"],
+        "cache_miss_tokens": u["cache_miss_tokens"],
+        "total_tokens": u["total_tokens"],
+        "cache_hit_rate": round(u["cache_hit_tokens"] / u["prompt_tokens"], 4) if u["prompt_tokens"] else 0.0,
+        "cost_cny": cost,
+        "pricing": pr,
+    }
+    if latency_ms is not None:
+        rec["latency_ms"] = int(latency_ms)
+    if error:
+        rec["error"] = str(error)[:300]
+    if isinstance(meta, dict):
+        for k in ("book", "chapter", "attempt", "fallback_from"):
+            if meta.get(k) not in (None, ""):
+                rec[k] = meta[k]
+    with USAGE_LOCK:
+        os.makedirs(USAGE_DIR, exist_ok=True)
+        path = os.path.join(USAGE_DIR, t.strftime("%Y-%m-%d") + ".jsonl")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def _all_usage_records():
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(USAGE_DIR) if n.endswith(".jsonl"))
+    except Exception:
+        return out
+    for name in names:
+        try:
+            with open(os.path.join(USAGE_DIR, name), encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(r, dict):
+                        out.append(r)
+        except Exception:
+            continue
+    return out
+
+
+def _usage_totals(records):
+    tot = {"requests": 0, "failed": 0, "prompt_tokens": 0, "completion_tokens": 0,
+           "cache_hit_tokens": 0, "cache_miss_tokens": 0, "total_tokens": 0, "cost_cny": 0.0}
+    for r in records:
+        tot["requests"] += 1
+        if not r.get("ok", True):
+            tot["failed"] += 1
+        for k in ("prompt_tokens", "completion_tokens", "cache_hit_tokens", "cache_miss_tokens", "total_tokens"):
+            try:
+                tot[k] += int(r.get(k) or 0)
+            except Exception:
+                pass
+        try:
+            tot["cost_cny"] += float(r.get("cost_cny") or 0)
+        except Exception:
+            pass
+    tot["cost_cny"] = round(tot["cost_cny"], 6)
+    tot["cache_hit_rate"] = round(tot["cache_hit_tokens"] / tot["prompt_tokens"], 4) if tot["prompt_tokens"] else 0.0
+    return tot
+
+
+def usage_summary(days=30):
+    t = _bj_now()
+    today = t.strftime("%Y-%m-%d")
+    week_from = (t.date() - timedelta(days=t.weekday())).isoformat()
+    month = t.strftime("%Y-%m")
+    recs = _all_usage_records()
+    today_r = [r for r in recs if str(r.get("ts") or "")[:10] == today]
+    week_r = [r for r in recs if week_from <= str(r.get("ts") or "")[:10] <= today]
+    month_r = [r for r in recs if str(r.get("ts") or "")[:7] == month]
+    by_model = {}
+    for r in month_r:
+        key = str(r.get("model_label") or r.get("model") or "未知")
+        by_model.setdefault(key, []).append(r)
+    recent = sorted(recs, key=lambda r: str(r.get("ts") or ""), reverse=True)[:20]
+    return {
+        "today": {"date": today, **_usage_totals(today_r)},
+        "week": {"from": week_from, "to": today, **_usage_totals(week_r)},
+        "month": {"key": month, **_usage_totals(month_r)},
+        "all": _usage_totals(recs),
+        "by_model": {k: _usage_totals(v) for k, v in by_model.items()},
+        "recent": recent,
+        "days": days,
+        "currency": "CNY",
+        "unit": "元 / 百万 token",
+    }
+
+
+# ───────────────────────────── 通用模型调用 + 失败自动换模型 ─────────────────────────────
 def _extract_json_object(raw):
     """从模型回复里抠出 JSON 对象（容忍 ```json 围栏和前后废话）。"""
     text = (raw or "").strip()
@@ -143,14 +521,14 @@ def _extract_json_object(raw):
     b = text.rfind("}")
     if a >= 0 and b > a:
         return json.loads(text[a:b + 1])
-    raise ValueError("DeepSeek 没有返回 JSON")
+    raise ValueError("返回内容不是 JSON")
 
 
 def _normalize_sections(obj, n):
     """把模型返回的 [{title,start}] 规整成 qa.json 的 items（si/siEnd 从 0 开始，连续覆盖全文）。"""
     raw = obj.get("sections") if isinstance(obj, dict) else None
     if not isinstance(raw, list) or not raw:
-        raise ValueError("DeepSeek 返回的 JSON 里没有 sections")
+        raise ValueError("返回的 JSON 里没有 sections")
     secs = []
     for x in raw:
         if not isinstance(x, dict):
@@ -167,7 +545,7 @@ def _normalize_sections(obj, n):
             title = "第 %d 节" % (len(secs) + 1)
         secs.append((st, title))
     if not secs:
-        raise ValueError("DeepSeek 没有给出有效的分节起始句")
+        raise ValueError("没有给出有效的分节起始句")
     secs.sort(key=lambda t: t[0])
     ded = []
     for st, title in secs:
@@ -189,15 +567,11 @@ def _normalize_sections(obj, n):
             "kind": "toc",
         })
     if not items:
-        raise ValueError("DeepSeek 返回的分节范围不合法")
+        raise ValueError("分节范围不合法")
     return items
 
 
-def deepseek_sections(segments, title, cfg):
-    """把整章句子编号后发给 DeepSeek，返回规整好的 toc items。失败抛 ValueError。"""
-    key = (cfg.get("deepseek_api_key") or "").strip()
-    if not key:
-        raise ValueError("还没配置 DeepSeek Key，请点右上角 ⚙ 设置里填一下。")
+def _sections_messages(segments, title):
     n = len(segments)
     lines = []
     for i, seg in enumerate(segments):
@@ -210,70 +584,208 @@ def deepseek_sections(segments, title, cfg):
         "文章标题：%s\n总句数：%d\n\n带编号全文：\n%s"
         % (title or "未命名", n, "\n".join(lines))
     )
-    base = (cfg.get("base_url") or LLM_DEFAULTS["base_url"]).rstrip("/")
-    model = cfg.get("model") or LLM_DEFAULTS["model"]
+    return [
+        {"role": "system", "content": AUTO_SECTIONS_SYSTEM},
+        {"role": "user", "content": user_content},
+    ], n
+
+
+class LLMAttemptError(Exception):
+    def __init__(self, message, usage=None, code="", friendly=""):
+        super().__init__(message)
+        self.message = message
+        self.usage = usage
+        self.code = code
+        self.friendly = friendly or message
+
+
+def _friendly_http_error(provider, model, code, detail):
+    low = (detail or "").lower()
+    plabel = _provider_label(provider)
+    if "not activated" in low or "not activate" in low or "未开通" in detail or "未激活" in detail:
+        return "还没开通这个模型（到%s控制台开通后再试）" % plabel
+    if code in (401, 403):
+        return "%s Key 不对或没权限（HTTP %d）" % (plabel, code)
+    if code == 404:
+        return "模型名或接口地址不对（%s / %s）" % (plabel, model)
+    if code == 429:
+        return "被限流或余额不足（HTTP 429）"
+    return "%s 调用失败（HTTP %d）：%s" % (plabel, code, (detail or "未知错误")[:180])
+
+
+def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120):
+    """调用指定服务商/模型一次；成功返回 (items, usage_rec)，失败抛 LLMAttemptError（带用量记录）。"""
+    key = (((cfg.get("providers") or {}).get(provider) or {}).get("api_key") or "").strip()
+    if not key:
+        raise LLMAttemptError("还没配置 %s Key" % _provider_label(provider), code="no_key", friendly="还没配置 %s Key，请到设置里填一下。" % _provider_label(provider))
+    spec = _model_spec(provider, model)
+    if not spec:
+        raise LLMAttemptError("未知模型：%s / %s" % (provider, model), code="bad_model")
+    pcfg = cfg["providers"][provider]
+    base = _normalize_base_url(pcfg.get("base_url"), provider)
+    url = base + "/chat/completions"
     payload = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": AUTO_SECTIONS_SYSTEM},
-            {"role": "user", "content": user_content},
-        ],
+        "messages": messages,
         "stream": False,
         "temperature": 0.2,
-        "max_tokens": 2500,
-        "thinking": {"type": "disabled"},
+        "max_tokens": int(spec.get("max_tokens") or 2500),
         "response_format": {"type": "json_object"},
     }
+    if provider == "deepseek":
+        on = bool(spec.get("deepseek_thinking", False))
+        payload["thinking"] = {"type": "enabled" if on else "disabled"}
+    elif provider == "bailian" and "qwen_thinking" in spec:
+        payload["enable_thinking"] = bool(spec.get("qwen_thinking"))
 
-    def call(p):
-        req = UrlRequest(
-            base + "/chat/completions",
-            data=json.dumps(p, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
-            method="POST",
-        )
-        with urlopen_req(req, timeout=120) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+    class _HTTPFail(Exception):
+        def __init__(self, code, detail):
+            self.code = code
+            self.detail = detail
+            super().__init__("HTTP %d" % code)
 
+    def do_post(p):
+        req = UrlRequest(url, data=json.dumps(p, ensure_ascii=False).encode("utf-8"),
+                         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+                         method="POST")
+        try:
+            with urlopen_req(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except UrlHTTPError as e:
+            try:
+                raw = e.read().decode("utf-8", "replace")
+            except Exception:
+                raw = ""
+            detail = raw
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    err = obj.get("error")
+                    if isinstance(err, dict):
+                        detail = str(err.get("message") or raw)
+                    elif isinstance(err, str):
+                        detail = err
+                    else:
+                        detail = str(obj.get("message") or raw)
+            except Exception:
+                pass
+            raise _HTTPFail(e.code, re.sub(r"\s+", " ", str(detail or "")).strip()[:300])
+
+    started = time.time()
     try:
         try:
-            data = call(payload)
-        except UrlHTTPError as e:
-            # 个别模型/网关不接受 response_format 时，去掉它再试一次
-            if e.code == 400:
+            data = do_post(payload)
+        except _HTTPFail as f:
+            # 个别模型/网关不认识 response_format 时，去掉它再试一次；未开通模型不白白重试
+            low = f.detail.lower()
+            if f.code == 400 and "not activated" not in low and "response_format" in low:
                 p2 = dict(payload)
                 p2.pop("response_format", None)
-                data = call(p2)
+                data = do_post(p2)
             else:
                 raise
-    except UrlHTTPError as e:
-        detail = ""
-        try:
-            raw_err = e.read().decode("utf-8", "replace")
-            try:
-                err_obj = json.loads(raw_err)
-                detail = ((err_obj.get("error") or {}).get("message") if isinstance(err_obj, dict) else "") or raw_err
-            except Exception:
-                detail = raw_err
-        except Exception:
-            detail = str(e)
-        detail = re.sub(r"\s+", " ", detail).strip()[:240]
-        if e.code in (401, 403):
-            raise ValueError("DeepSeek Key 不对或没权限（HTTP %d），请到设置里检查。" % e.code)
-        raise ValueError("DeepSeek 调用失败（HTTP %d）：%s" % (e.code, detail or "未知错误"))
-    except ValueError:
-        raise
+    except _HTTPFail as f:
+        latency_ms = int((time.time() - started) * 1000)
+        friendly = _friendly_http_error(provider, model, f.code, f.detail)
+        rec = record_usage("auto_sections", provider, model, {}, ok=False,
+                           error=friendly, latency_ms=latency_ms, meta=meta)
+        raise LLMAttemptError(friendly, usage=rec, code="http_%d" % f.code, friendly=friendly)
     except Exception as e:
-        raise ValueError("调用 DeepSeek 失败：%s" % (str(e)[:200] or e.__class__.__name__))
+        latency_ms = int((time.time() - started) * 1000)
+        friendly = "调用 %s 失败：%s" % (_provider_label(provider), str(e)[:160] or e.__class__.__name__)
+        rec = record_usage("auto_sections", provider, model, {}, ok=False,
+                           error=friendly, latency_ms=latency_ms, meta=meta)
+        raise LLMAttemptError(friendly, usage=rec, code="network", friendly=friendly)
+
+    latency_ms = int((time.time() - started) * 1000)
+    usage_raw = data.get("usage") if isinstance(data, dict) else {}
     try:
         content = data["choices"][0]["message"]["content"]
     except Exception:
-        raise ValueError("DeepSeek 返回格式异常（没有 choices）")
+        friendly = "%s 返回格式异常（没有 choices）" % _provider_label(provider)
+        rec = record_usage("auto_sections", provider, model, usage_raw, ok=False,
+                           error=friendly, latency_ms=latency_ms, meta=meta)
+        raise LLMAttemptError(friendly, usage=rec, code="bad_response", friendly=friendly)
     try:
         obj = _extract_json_object(content)
+        items = _normalize_sections(obj, n)
     except Exception as e:
-        raise ValueError("DeepSeek 返回的内容不是有效 JSON：%s" % str(e)[:120])
-    return _normalize_sections(obj, n)
+        friendly = "%s 返回格式异常：%s" % (_model_label(provider, model), str(e)[:140])
+        rec = record_usage("auto_sections", provider, model, usage_raw, ok=False,
+                           error=friendly, latency_ms=latency_ms, meta=meta)
+        raise LLMAttemptError(friendly, usage=rec, code="bad_content", friendly=friendly)
+    rec = record_usage("auto_sections", provider, model, usage_raw, ok=True,
+                       latency_ms=latency_ms, meta=meta)
+    return items, rec
+
+
+def _candidate_models(cfg):
+    act = cfg.get("active") or dict(LLM_DEFAULTS["active"])
+    primary = (act.get("provider"), act.get("model"))
+    out = [primary]
+    if cfg.get("auto_fallback", True):
+        for pair in LLM_PRIORITY:
+            if pair != primary:
+                out.append(pair)
+    seen = set()
+    res = []
+    for pair in out:
+        if pair in seen or not _model_spec(*pair):
+            continue
+        seen.add(pair)
+        res.append(pair)
+    return res
+
+
+def sections_with_fallback(segments, title, cfg, meta=None):
+    """先试主模型；失败且开了自动切换时，按优先级换下一个有 Key 的模型。
+    返回 (items, final_usage_rec, final_provider, final_model, attempts)。全失败抛 LLMAttemptError(带 attempts)。"""
+    messages, n = _sections_messages(segments, title)
+    candidates = _candidate_models(cfg)
+    attempts = []
+    last_err = None
+    tried_keyed = False
+    for idx, (prov, model) in enumerate(candidates):
+        pcfg = (cfg.get("providers") or {}).get(prov) or {}
+        if not (pcfg.get("api_key") or "").strip():
+            attempts.append({
+                "provider": prov, "provider_label": _provider_label(prov), "model": model,
+                "model_label": _model_label(prov, model), "ok": False, "skipped": "no_key",
+                "error": "还没配置 %s Key" % _provider_label(prov),
+            })
+            continue
+        tried_keyed = True
+        m = dict(meta or {})
+        m["attempt"] = idx + 1
+        if attempts:
+            m["fallback_from"] = attempts[-1].get("model") or ""
+        try:
+            items, rec = _call_one_model(prov, model, messages, n, cfg, m)
+            attempts.append({
+                "provider": prov, "provider_label": _provider_label(prov), "model": model,
+                "model_label": _model_label(prov, model), "ok": True,
+                "usage": rec,
+            })
+            return items, rec, prov, model, attempts
+        except LLMAttemptError as e:
+            attempts.append({
+                "provider": prov, "provider_label": _provider_label(prov), "model": model,
+                "model_label": _model_label(prov, model), "ok": False,
+                "error": e.friendly, "code": e.code, "usage": e.usage,
+            })
+            last_err = e
+            if e.code == "no_key":
+                tried_keyed = False
+    if not tried_keyed:
+        raise LLMAttemptError("还没配置任何模型的 Key（建议先填阿里云百炼 Key），请点右上角 ⚙ 设置里填一下。",
+                              code="no_key", friendly="还没配置任何模型的 Key（建议先填阿里云百炼 Key），请点右上角 ⚙ 设置里填一下。")
+    msg = last_err.friendly if last_err else "自动分节失败"
+    if len(attempts) > 1:
+        msg = "所有模型都失败了：" + "；".join(
+            "%s：%s" % (a.get("model_label") or a.get("model"), a.get("error") or "") for a in attempts if a.get("error"))
+    err = LLMAttemptError(msg, code="llm_failed", friendly=msg)
+    err.attempts = attempts
+    raise err
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -305,6 +817,14 @@ class Handler(SimpleHTTPRequestHandler):
         ep = parsed.path.rstrip("/")
         if ep == "/api/llm-config":
             return self._reply_json(200, llm_public(load_llm_config()))
+        if ep == "/api/usage":
+            try:
+                qs = parse_qs(parsed.query)
+                days = int((qs.get("days") or ["30"])[0])
+            except Exception:
+                days = 30
+            days = max(1, min(days, 365))
+            return self._reply_json(200, {"ok": True, **usage_summary(days)})
         if ep in ("/api/qa", "/api/srs"):
             book = self._safe_book((parse_qs(parsed.query).get("book") or [""])[0])
             if not book:
@@ -604,17 +1124,36 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._reply_json(400, {"ok": False, "error": "bad request"})
         cfg = load_llm_config()
-        if body.get("clear_key"):
-            cfg["deepseek_api_key"] = ""
-        elif isinstance(body.get("api_key"), str) and body["api_key"].strip():
-            cfg["deepseek_api_key"] = body["api_key"].strip()
-        if isinstance(body.get("model"), str) and body["model"].strip():
-            cfg["model"] = body["model"].strip()[:80]
-        if isinstance(body.get("base_url"), str) and body["base_url"].strip():
-            url = body["base_url"].strip()[:200]
-            if not (url.startswith("http://") or url.startswith("https://")):
-                return self._reply_json(400, {"ok": False, "error": "接口地址要以 http:// 或 https:// 开头"})
-            cfg["base_url"] = url
+
+        # 新格式：{active:{provider,model}, auto_fallback:bool, providers:{name:{api_key,base_url}}}
+        if "active" in body:
+            act = body.get("active")
+            if not isinstance(act, dict) or not _model_spec(act.get("provider"), act.get("model")):
+                return self._reply_json(400, {"ok": False, "error": "未知的模型，请重新选择"})
+            cfg["active"] = {"provider": act["provider"], "model": act["model"]}
+        if isinstance(body.get("auto_fallback"), bool):
+            cfg["auto_fallback"] = body["auto_fallback"]
+
+        prov_patch = body.get("providers") if isinstance(body.get("providers"), dict) else {}
+        clear_list = body.get("clear_keys") if isinstance(body.get("clear_keys"), list) else []
+        for name in LLM_PROVIDERS:
+            patch = prov_patch.get(name) if isinstance(prov_patch.get(name), dict) else {}
+            if (isinstance(body.get("clear_key"), str) and body.get("clear_key") == name) or (name in clear_list):
+                cfg["providers"][name]["api_key"] = ""
+            if isinstance(patch.get("api_key"), str) and patch["api_key"].strip():
+                cfg["providers"][name]["api_key"] = patch["api_key"].strip()
+            if isinstance(patch.get("base_url"), str) and patch["base_url"].strip():
+                url = patch["base_url"].strip()[:200]
+                if not (url.startswith("http://") or url.startswith("https://")):
+                    return self._reply_json(400, {"ok": False, "error": "接口地址要以 http:// 或 https:// 开头"})
+                cfg["providers"][name]["base_url"] = url.rstrip("/")
+
+        # 兼容旧的 DeepSeek 单模型提交方式
+        if "api_key" in body and isinstance(body.get("api_key"), str) and body["api_key"].strip():
+            cfg["providers"]["deepseek"]["api_key"] = body["api_key"].strip()
+        if "model" in body and isinstance(body.get("model"), str) and _model_spec("deepseek", body["model"].strip()):
+            cfg["active"] = {"provider": "deepseek", "model": body["model"].strip()}
+
         try:
             save_llm_config(cfg)
         except Exception as e:
@@ -664,14 +1203,16 @@ class Handler(SimpleHTTPRequestHandler):
             })
 
         cfg = load_llm_config()
-        if not (cfg.get("deepseek_api_key") or "").strip():
-            return self._reply_json(400, {"ok": False, "code": "no_key",
-                                          "error": "还没配置 DeepSeek Key，请到设置里填一下。"})
         title = str((cur or {}).get("title") or meta.get("title") or idx.get("title") or book)
         try:
-            items = deepseek_sections(segs, title, cfg)
-        except ValueError as e:
-            return self._reply_json(502, {"ok": False, "code": "llm_failed", "error": str(e)})
+            items, rec, prov, model, attempts = sections_with_fallback(
+                segs, title, cfg, meta={"book": book, "chapter": ch})
+        except LLMAttemptError as e:
+            payload = {"ok": False, "code": e.code or "llm_failed", "error": e.friendly}
+            if getattr(e, "attempts", None):
+                payload["attempts"] = e.attempts
+            code = 400 if e.code == "no_key" else 502
+            return self._reply_json(code, payload)
 
         chapters = qa_doc.setdefault("chapters", {})
         chapters[str(ch)] = {"title": title, "items": items}
@@ -680,9 +1221,14 @@ class Handler(SimpleHTTPRequestHandler):
             self._write_json(qa_path, qa_prev, qa_doc)
         except Exception as e:
             return self._reply_json(500, {"ok": False, "error": "写入 qa.json 失败：%s" % e})
+        active = cfg.get("active") or {}
+        fallback_used = bool(attempts and (prov, model) != (active.get("provider"), active.get("model")))
         return self._reply_json(200, {
             "ok": True, "book": book, "chapter": ch, "count": len(items),
-            "items": items, "model": cfg.get("model"),
+            "items": items,
+            "provider": prov, "provider_label": _provider_label(prov),
+            "model": model, "model_label": _model_label(prov, model),
+            "usage": rec, "attempts": attempts, "fallback_used": fallback_used,
         })
 
     def _handle_paste_delete(self, body):
