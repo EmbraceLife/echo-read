@@ -123,16 +123,16 @@ LLM_PROVIDERS = {
             },
         },
     },
-    "baidu": {
-        "label": "百度千帆",
-        "base_url": "https://qianfan.baidubce.com/v2",
-        "env_keys": ("QIANFAN_API_KEY", "BAIDU_API_KEY"),
+    "mimo": {
+        "label": "小米 MiMo",
+        "base_url": "https://api.xiaomimimo.com/v1",
+        "env_keys": ("MIMO_API_KEY", "XIAOMI_MIMO_API_KEY"),
         "models": {
-            "ernie-5.5-flash-preview": {
-                "label": "文心 5.5 Flash Preview",
-                "pricing": {"cache_hit": 0.2, "cache_miss": 2.0, "output": 8.0},
-                "peak": "baidu",
+            "mimo-v2.6-flash": {
+                "label": "MiMo 2.6 Flash",
+                "pricing": {"cache_hit": 0.02, "cache_miss": 1.0, "output": 2.0},
                 "max_tokens": 4096,
+                "mimo_thinking": False,
             },
         },
     },
@@ -142,8 +142,8 @@ LLM_PRIORITY = [
     ("bailian", "qwen3.7-flash"),
     ("bailian", "qwen3.8-flash"),
     ("bailian", "ZHIPU/GLM-5.3-Flash"),
+    ("mimo", "mimo-v2.6-flash"),
     ("deepseek", "deepseek-flash"),
-    ("baidu", "ernie-5.5-flash-preview"),
 ]
 
 LLM_DEFAULTS = {
@@ -276,8 +276,6 @@ def _price_note(spec):
             pr.get("cache_miss"), pr.get("output"), pr.get("cache_hit"))
     if spec.get("peak") == "deepseek":
         note += "；高峰价，空闲半价"
-    elif spec.get("peak") == "baidu":
-        note += "；高峰 8–22 点，空闲半价"
     return note
 
 
@@ -339,9 +337,6 @@ def _is_peak(kind, t=None):
     if kind == "deepseek":
         # 北京时间周一至周五 9:00-12:00、14:00-18:00（法定节假日未单独判断）
         return t.weekday() < 5 and ((9 <= t.hour < 12) or (14 <= t.hour < 18))
-    if kind == "baidu":
-        # 百度千帆：每天 8:00-22:00 高峰，其余半价
-        return 8 <= t.hour < 22
     return True
 
 
@@ -632,9 +627,11 @@ def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120):
         "max_tokens": int(spec.get("max_tokens") or 2500),
         "response_format": {"type": "json_object"},
     }
-    if provider == "deepseek":
-        on = bool(spec.get("deepseek_thinking", False))
+    if provider in ("deepseek", "mimo"):
+        on = bool(spec.get("mimo_thinking" if provider == "mimo" else "deepseek_thinking", False))
         payload["thinking"] = {"type": "enabled" if on else "disabled"}
+        if provider == "mimo" and not on:
+            payload["temperature"] = 0.3
     elif provider == "bailian" and "qwen_thinking" in spec:
         payload["enable_thinking"] = bool(spec.get("qwen_thinking"))
 

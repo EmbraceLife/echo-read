@@ -60,8 +60,8 @@
     setBailianHint: document.getElementById('setBailianHint'),
     setDsKey: document.getElementById('setDsKey'),
     setDsHint: document.getElementById('setDsHint'),
-    setBaiduKey: document.getElementById('setBaiduKey'),
-    setBaiduHint: document.getElementById('setBaiduHint'),
+    setMimoKey: document.getElementById('setMimoKey'),
+    setMimoHint: document.getElementById('setMimoHint'),
     setLlmSave: document.getElementById('setLlmSave'),
     setDsStatus: document.getElementById('setDsStatus'),
     usageStats: document.getElementById('usageStats'),
@@ -2114,7 +2114,7 @@
         const ps = j.providers || {};
         providerHint(el.setBailianHint, ps.bailian, 'Qwen 和 GLM 共用这一个 Key');
         providerHint(el.setDsHint, ps.deepseek, '');
-        providerHint(el.setBaiduHint, ps.baidu, '文心系列需要单独的千帆 Key');
+        providerHint(el.setMimoHint, ps.mimo, 'MiMo 2.6 Flash 单独用一个 Key');
         const act = j.active || {};
         if (el.setDsStatus) {
           el.setDsStatus.textContent = '当前主模型：' + (act.label || act.model || '未设置') +
@@ -2135,7 +2135,7 @@
     const providers = {};
     if (el.setBailianKey && el.setBailianKey.value.trim()) providers.bailian = { api_key: el.setBailianKey.value.trim() };
     if (el.setDsKey && el.setDsKey.value.trim()) providers.deepseek = { api_key: el.setDsKey.value.trim() };
-    if (el.setBaiduKey && el.setBaiduKey.value.trim()) providers.baidu = { api_key: el.setBaiduKey.value.trim() };
+    if (el.setMimoKey && el.setMimoKey.value.trim()) providers.mimo = { api_key: el.setMimoKey.value.trim() };
     fetch('/api/llm-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2150,7 +2150,7 @@
         if (!j || !j.ok) throw new Error((j && j.error) || '保存失败');
         if (el.setBailianKey) el.setBailianKey.value = '';
         if (el.setDsKey) el.setDsKey.value = '';
-        if (el.setBaiduKey) el.setBaiduKey.value = '';
+        if (el.setMimoKey) el.setMimoKey.value = '';
         LLM_PUBLIC = j;
         toast('模型设置已保存到本机');
         loadLlmConfig();

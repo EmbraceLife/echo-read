@@ -402,3 +402,14 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **前端**：⚙ 设置区改为多模型下拉 + 「失败自动换模型」开关 + 阿里云百炼/DeepSeek/百度千帆三个 Key 输入框（只显示尾号提示，留空保留旧 Key）+ 用量面板（今天/本周/本月/累计四张卡片 + 最近 10 次调用明细：模型、成功/失败、tokens、缓存命中率、费用、耗时、失败原因 + 刷新按钮）。自动分节按钮统一叫「✨ 自动分节 / ♻ 重新自动分节」；成功回执显示实际模型、tokens、缓存命中率、估算费用，降级时明确提示哪个模型没成、已自动换成哪个；重新分节二次确认文案同步改为「AI 模型」。
 - **验证**：`py_compile` / `node --check` 通过；临时副本 `/tmp/echo_test_multi` + 8892 + 无头 Chrome 实测：默认 Qwen3.7-Flash 对 39 句草稿分出 7 节（1312 输入 + 149 输出 tokens，费用 ¥0.000382，2.06s），ledger 写入 1 条；GLM 作主模型时自动降级到 Qwen3.7-Flash，ledger 记 1 条 GLM 未开通失败（¥0）+ 1 条 Qwen 成功，前端状态和 toast 都显示降级来源；「重新自动分节」先弹确认、取消不动、确认后覆盖；设置下拉 5 个模型、Key 状态尾号、用量卡片和最近明细渲染正常，UI 切到 Qwen3.8 保存再切回 Qwen3.7 生效，无 JS 异常。真实草稿与 `qa.json` 未改；测试后临时服务/无头 Chrome 清理。
 - **真实配置 / 同步**：EchoRead 自己的 `data/llm_config.json` 迁移为新结构（`active=qwen3.7-flash`，`auto_fallback=true`，百炼 Key 由健康管家复制一份、DeepSeek Key 保留，权限 600，不打印明文）；`sync_public.sh` 自检新增 `data/usage`，README 同步更新；公开仓库已同步、提交、推送到 `EmbraceLife/echo-read`；8793 已重启加载新 `serve.py`。
+
+
+---
+
+## 阶段 35 · 去掉百度千帆，接入小米 MiMo 2.6 Flash（失败兜底排在 DeepSeek 之前）
+
+- **服务商调整**：设置面板、后端预设、README 里的百度千帆 Key / 文心 5.5 Flash Preview 全部移除；`data/llm_config.json` 里的 `baidu` 字段清理掉。
+- **新增小米 MiMo**：接入 `https://api.xiaomimimo.com/v1`，模型 `mimo-v2.6-flash`（界面名「MiMo 2.6 Flash」），Key 独立存 EchoRead 自己的 `data/llm_config.json`（从健康管家复制一份，权限 600，不打印明文）；设置面板新增「小米 MiMo Key」输入框与尾号状态；价格按 MiMo 固定价：输入 ¥1.0 / 输出 ¥2.0 / 缓存命中 ¥0.02（元/百万 token），请求带 `thinking: disabled`、`temperature: 0.3`、`response_format: json_object`。
+- **兜底顺序**：`Qwen3.7-Flash → Qwen3.8-Flash → GLM-5.3-Flash（百炼）→ MiMo 2.6 Flash → DeepSeek 4.1 Flash`；默认主模型仍是阿里云百炼 Qwen3.7-Flash，DeepSeek 排在 MiMo 之后。
+- **验证**：临时副本用真实 MiMo Key 直接分节 92 句草稿成功分出 11 节（3047 输入 + 140 输出 = 3187 tokens，估算 ¥0.003327，约 2.95 秒），用量账本记录成功；故意把百炼和 DeepSeek 的 Key 改成无效值后，系统依次尝试 Qwen3.7/Qwen3.8/GLM（均 401），第 4 个自动切到 MiMo 成功分出 5 节，账本记 3 条失败 + 1 条成功，证明 MiMo 已进入兜底链；配置接口返回 5 个模型、无百度；`py_compile` / `node --check` 通过。
+- **真实配置 / 同步**：真实 `data/llm_config.json` 已移除 baidu、加入 mimo（Key 有效，权限 600），主模型保持 Qwen3.7-Flash、失败自动换模型开启，8793 已重启；公开仓库同步、提交并推送。
