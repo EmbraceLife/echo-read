@@ -413,3 +413,14 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **兜底顺序**：`Qwen3.7-Flash → Qwen3.8-Flash → GLM-5.3-Flash（百炼）→ MiMo 2.6 Flash → DeepSeek 4.1 Flash`；默认主模型仍是阿里云百炼 Qwen3.7-Flash，DeepSeek 排在 MiMo 之后。
 - **验证**：临时副本用真实 MiMo Key 直接分节 92 句草稿成功分出 11 节（3047 输入 + 140 输出 = 3187 tokens，估算 ¥0.003327，约 2.95 秒），用量账本记录成功；故意把百炼和 DeepSeek 的 Key 改成无效值后，系统依次尝试 Qwen3.7/Qwen3.8/GLM（均 401），第 4 个自动切到 MiMo 成功分出 5 节，账本记 3 条失败 + 1 条成功，证明 MiMo 已进入兜底链；配置接口返回 5 个模型、无百度；`py_compile` / `node --check` 通过。
 - **真实配置 / 同步**：真实 `data/llm_config.json` 已移除 baidu、加入 mimo（Key 有效，权限 600），主模型保持 Qwen3.7-Flash、失败自动换模型开启，8793 已重启；公开仓库同步、提交并推送。
+
+
+---
+
+## 阶段 36 · 粘贴生成账单：句数、时长、模型、token、费用和用时一眼看全
+
+- **提示升级**：生成成功先提示「N 句 · 音频时长 · 合成用时｜Edge TTS 免费（0 token · ¥0）｜后台自动分节中…」；自动分节完成后合并提示「全部好了：N 句 · 时长 · 全程用时｜Edge TTS：0 token · ¥0｜分节模型：tokens · 缓存命中率 · 费用」。自动分节没配 Key / 失败时，账单写原因并标 0 token · ¥0，不冒充成功。
+- **持久账单**：粘贴弹窗新增「🧾 最近一次生成账单」，关闭再打开也能看到：音频句数、时长、合成用时；配音 + 时间轴写 Edge TTS 音色与「0 token · ¥0（免费）」；自动分节写实际模型名、总 tokens、缓存命中率、估算费用、分节用时和全程用时。
+- **口径说明**：MP3 和逐句时间轴由 Edge TTS 的 SentenceBoundary 直接产出，不经过转写模型、不烧 token、不收费；真正计费的是随后后台跑的自动分节模型，账单把两段分开写清楚。
+- **验证**：`node --check js/app.js`、`python3 -m py_compile serve.py` 通过；无头 Chrome 实测粘贴两句话走完整流程：音频 2 句 / 0:07 / 合成 5 秒，自动分节 Qwen3.7-Flash 379 tokens / 缓存命中 0% / ¥0.000085 / 1 秒，全程 6 秒，弹窗账单和 toast 均正确显示；测试草稿已清理。
+- **同步**：本地 README 已补「生成账单」说明；公开仓库同步 `index.html`、`css/style.css`、`js/app.js`。

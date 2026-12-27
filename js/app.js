@@ -111,6 +111,7 @@
     pasteVoice: document.getElementById('pasteVoice'),
     pasteRate: document.getElementById('pasteRate'),
     pasteStatus: document.getElementById('pasteStatus'),
+    pasteReceipt: document.getElementById('pasteReceipt'),
     pasteGo: document.getElementById('pasteGo'),
     pasteCancel: document.getElementById('pasteCancel'),
     pasteListWrap: document.getElementById('pasteListWrap'),
@@ -501,6 +502,50 @@
      用 Edge TTS 合成 MP3 + 句级时间轴，登记到「我的粘贴」来源后直接当普通章节播放。
      需要联网（连微软朗读服务）；公开 GitHub Pages 上没有这个接口，按钮会隐藏。 */
   let pasteBusy = false, pasteT0 = 0, pasteTimer = null;
+  let lastPasteReceipt = null;
+  const VOICE_LABELS = {
+    'zh-CN-XiaoxiaoNeural': '晓晓 · 女声',
+    'zh-CN-YunxiNeural': '云希 · 男声',
+    'zh-CN-XiaoyiNeural': '晓伊 · 女声',
+    'en-US-AriaNeural': 'Aria · 女声',
+    'en-US-GuyNeural': 'Guy · 男声',
+    'en-US-EmmaNeural': 'Emma · 女声'
+  };
+  function voiceLabel(v) {
+    return VOICE_LABELS[v] || v || '自动';
+  }
+  function renderPasteReceipt() {
+    if (!el.pasteReceipt) return;
+    if (!lastPasteReceipt) { el.pasteReceipt.classList.add('hidden'); return; }
+    const r = lastPasteReceipt;
+    const lines = [
+      '🧾 最近一次生成账单',
+      '· 音频：' + r.count + ' 句 · 时长 ' + HPText.fmtTime(r.duration || 0) + ' · 合成用时 ' + r.elapsed + ' 秒',
+      '· 配音 + 时间轴：Edge TTS（' + voiceLabel(r.voice) + '）· 0 token · ¥0（免费）'
+    ];
+    if (!r.auto) {
+      lines.push('· 自动分节：进行中…');
+    } else if (r.auto.ok) {
+      const u = r.auto.usage || {};
+      let line = '· 自动分节：' + (r.auto.model_label || r.auto.model || 'AI');
+      if (u.total_tokens != null) line += ' · ' + fmtTok(u.total_tokens) + ' tokens';
+      if (u.cache_hit_rate != null) line += ' · 缓存命中 ' + Math.round(Number(u.cache_hit_rate) * 100) + '%';
+      if (u.cost_cny != null) line += ' · ' + fmtMoney(u.cost_cny);
+      if (r.auto.elapsed != null) line += ' · 用时 ' + r.auto.elapsed + ' 秒';
+      if (r.totalElapsed != null) line += '（全程 ' + r.totalElapsed + ' 秒）';
+      lines.push(line);
+    } else {
+      lines.push('· 自动分节：' + (r.auto.error || '未完成') + ' · 0 token · ¥0');
+    }
+    el.pasteReceipt.textContent = lines.join('\n');
+    el.pasteReceipt.classList.remove('hidden');
+  }
+  function finishPasteAuto(rec, ok, data, err, elapsed) {
+    if (!rec || lastPasteReceipt !== rec) return;
+    rec.auto = ok ? Object.assign({ ok: true, elapsed: elapsed }, data || {}) : { ok: false, error: err || '未完成', elapsed: elapsed };
+    rec.totalElapsed = rec.elapsed + elapsed;
+    renderPasteReceipt();
+  }
 
   function draftBooks() {
     const src = (S.sources || []).find(function (x) { return x.id === 'drafts'; });
@@ -553,6 +598,7 @@
   function openPaste() {
     el.pasteSheet.classList.remove('hidden');
     el.pasteStatus.classList.add('hidden');
+    renderPasteReceipt();
     renderPasteList();
     setTimeout(function () { try { el.pasteText.focus(); } catch (e) {} }, 60);
   }
@@ -611,14 +657,26 @@
       })
       .then(function (res) {
         endPasteBusy();
+        const elapsed = Math.max(1, Math.round((Date.now() - pasteT0) / 1000));
+        lastPasteReceipt = {
+          book: res.book,
+          count: res.count,
+          duration: res.duration || 0,
+          voice: res.voice || '',
+          elapsed: elapsed,
+          auto: null,
+          totalElapsed: null
+        };
+        renderPasteReceipt();
         el.pasteText.value = '';
         el.pasteTitle.value = '';
         closePaste(true);
         pause();
-        toast('生成好了：' + res.count + ' 句 · ' + HPText.fmtTime(res.duration || 0) + '，后台自动分节中…', 3600);
+        toast('生成好了：' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
+          ' · 合成 ' + elapsed + ' 秒｜Edge TTS 免费（0 token · ¥0）｜后台自动分节中…', 5200);
         return refreshSources().then(function () {
           selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
-          startAutoSections(res.book, 1);
+          startAutoSections(res.book, 1, lastPasteReceipt);
         });
       })
       .catch(function (e) {
@@ -724,8 +782,11 @@
     if (v < 0.01) return '¥' + v.toFixed(4);
     return '¥' + v.toFixed(3);
   }
-  function startAutoSections(book, chapter) {
+  function startAutoSections(book, chapter, receipt) {
     if (/\.github\.io$/i.test(location.hostname)) return;
+    const t0 = Date.now();
+    const rec = (receipt && receipt.book === book) ? receipt : null;
+    const autoSecs = function () { return Math.max(1, Math.round((Date.now() - t0) / 1000)); };
     fetch('/api/auto-sections', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -737,6 +798,10 @@
       .then(function (j) {
         emitUsageChanged();
         if (!j || !j.ok) {
+          const err = (j && j.code === 'no_key')
+            ? '未配置自动分节模型 Key'
+            : ((j && j.code === 'exists') ? '已有问答，未自动覆盖' : ((j && j.error) || '未知原因'));
+          finishPasteAuto(rec, false, null, err, autoSecs());
           if (j && j.code === 'no_key') {
             toast('还没配置自动分节模型的 Key：点右上角 ⚙ 设置里填阿里云百炼 Key（默认用最便宜的 Qwen3.7-Flash），再到本章问答点「自动分节」', 5200);
           } else if (j && j.code === 'exists') {
@@ -746,24 +811,39 @@
           }
           return;
         }
+        finishPasteAuto(rec, true, j, null, autoSecs());
         const items = Array.isArray(j.items) ? j.items : [];
         const sameBook = (S.book === book);
         const sameCh = sameBook && S.ch && Number(S.ch.meta.chapter) === Number(chapter);
         if (sameCh && window.HPQa) window.HPQa.setChapterItems(Number(chapter), items);
-        let msg = '自动分节好了：' + items.length + ' 节 · ' + (j.model_label || j.model || 'AI') + ' · 按 W 查看本章问答';
-        if (j.usage && j.usage.total_tokens != null) {
-          msg += '（' + fmtTok(j.usage.total_tokens) + ' tokens · 缓存命中 ' +
-            Math.round((Number(j.usage.cache_hit_rate) || 0) * 100) + '% · ' + fmtMoney(j.usage.cost_cny) + '）';
+        let msg;
+        if (rec) {
+          const u = j.usage || {};
+          msg = '全部好了：' + rec.count + ' 句 · 时长 ' + HPText.fmtTime(rec.duration || 0) +
+            ' · 全程 ' + rec.totalElapsed + ' 秒｜Edge TTS：0 token · ¥0｜分节 ' +
+            (j.model_label || j.model || 'AI');
+          if (u.total_tokens != null) {
+            msg += '：' + fmtTok(u.total_tokens) + ' tokens · 缓存命中 ' +
+              Math.round((Number(u.cache_hit_rate) || 0) * 100) + '% · ' + fmtMoney(u.cost_cny);
+          }
+        } else {
+          msg = '自动分节好了：' + items.length + ' 节 · ' + (j.model_label || j.model || 'AI') + ' · 按 W 查看本章问答';
+          if (j.usage && j.usage.total_tokens != null) {
+            msg += '（' + fmtTok(j.usage.total_tokens) + ' tokens · 缓存命中 ' +
+              Math.round((Number(j.usage.cache_hit_rate) || 0) * 100) + '% · ' + fmtMoney(j.usage.cost_cny) + '）';
+          }
         }
         if (j.fallback_used && Array.isArray(j.attempts)) {
           const fail = j.attempts.filter(function (a) { return !a.ok && a.error; })[0];
-          if (fail) msg += ' ' + (fail.model_label || fail.model || '主模型') + ' 没成，已自动改用 ' + (j.model_label || j.model);
+          if (fail) msg += '；' + (fail.model_label || fail.model || '主模型') + ' 没成，已自动改用 ' + (j.model_label || j.model);
         }
-        toast(msg, j.fallback_used ? 5600 : 4200);
+        toast(msg, rec ? 6800 : (j.fallback_used ? 5600 : 4200));
       })
       .catch(function (e) {
         emitUsageChanged();
-        toast('自动分节失败：' + ((e && e.message) ? e.message : '网络错误') + '（音频和文字不受影响）', 4800);
+        const err = (e && e.message) ? e.message : '网络错误';
+        finishPasteAuto(rec, false, null, err, autoSecs());
+        toast('自动分节失败：' + err + '（音频和文字不受影响）', 4800);
       });
   }
 
