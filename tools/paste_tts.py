@@ -99,6 +99,263 @@ def clean_markdown(raw: str) -> str:
     return out
 
 
+def _strip_md_line_start(line: str) -> str:
+    """去掉行首的引用、标题、列表符号和加粗开记号，方便识别 Q/A 标签。"""
+    s = (line or "").strip()
+    while True:
+        ns = re.sub(r"^(?:>\s*|#{1,6}\s+|[-*+]\s+|\d+[.)、]\s+)", "", s).strip()
+        if ns == s:
+            break
+        s = ns
+    s = re.sub(r"^(?:\*\*|__)\s*", "", s).strip()
+    return s
+
+
+_Q_LABEL_RE = re.compile(
+    r"^(?:Q(?:uestion)?|问(?:题)?|正面|Front)\s*\d*\s*(?:\*\*|__)?\s*(?:[:：]|[.．]\s+)\s*(?:\*\*|__)?\s*(.*)$",
+    re.I,
+)
+_A_LABEL_RE = re.compile(
+    r"^(?:A(?:nswer)?|答(?:案)?|背面|Back)\s*\d*\s*(?:\*\*|__)?\s*(?:[:：]|[.．]\s+)\s*(?:\*\*|__)?\s*(.*)$",
+    re.I,
+)
+
+
+def _match_label(line: str, kind: str):
+    """如果这一行是 Q/A 标签行，返回冒号后的文字（可能为空）；否则返回 None。"""
+    s = _strip_md_line_start(line)
+    m = (_Q_LABEL_RE if kind == "q" else _A_LABEL_RE).match(s)
+    return m.group(1).strip() if m else None
+
+
+def _clean_card_field(text: str, kind: str) -> str:
+    """把卡片字段洗成适合保存/朗读的纯文本。"""
+    t = clean_markdown(text)
+    if kind == "q":
+        t = re.sub(r"^\s*(?:Q(?:uestion)?|问(?:题)?|正面|Front)\s*\d*\s*(?:\*\*|__)?\s*(?:[:：]|[.．]\s+)\s*", "", t, count=1, flags=re.I)
+        return re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"^\s*(?:A(?:nswer)?|答(?:案)?|背面|Back)\s*\d*\s*(?:\*\*|__)?\s*(?:[:：]|[.．]\s+)\s*", "", t, count=1, flags=re.I)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in t.splitlines()]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def _finish_card(cur: dict, out: list):
+    if not cur:
+        return
+    q = _clean_card_field("\n".join(cur.get("q") or []), "q")
+    a = _clean_card_field("\n".join(cur.get("a") or []), "a")
+    if q and a:
+        out.append({"q": q, "a": a})
+
+
+def _parse_labeled_cards(lines: list) -> list:
+    """解析「Q:/A:」「问题：/答案：」「问：/答：」「Front:/Back:」格式的卡片。"""
+    cards = []
+    cur = None
+    part = None
+    for raw_line in lines:
+        qm = _match_label(raw_line, "q")
+        if qm is not None:
+            _finish_card(cur, cards)
+            cur = {"q": [qm], "a": []}
+            part = "q"
+            continue
+        am = None if qm is not None else _match_label(raw_line, "a")
+        if am is not None and cur is not None:
+            cur["a"].append(am)
+            part = "a"
+            continue
+        if cur is None:
+            continue
+        if re.match(r"^\s*#{1,6}\s+", raw_line):
+            # 标签模式里标题通常是分节名，不混进当前卡片的问或答。
+            continue
+        if part == "q":
+            cur["q"].append(raw_line)
+        else:
+            cur["a"].append(raw_line)
+    _finish_card(cur, cards)
+    return cards
+
+
+def _parse_heading_cards(raw: str) -> list:
+    """解析「### 问题 + 下面一段答案」格式的卡片（每张卡由一个标题带起）。"""
+    lines = raw.splitlines()
+    heads = []
+    in_code = False
+    for i, ln in enumerate(lines):
+        st = ln.strip()
+        if st.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", ln)
+        if m:
+            heads.append((i, len(m.group(1)), m.group(2).strip()))
+    if not heads:
+        return []
+    generic = re.compile(r"^(?:解释|说明|答案|解析|补充|备注|例子|示例|answer|explanation|note|example)$", re.I)
+    levels = sorted({h[1] for h in heads})
+    best = []
+    best_lvl = 0
+    for lvl in levels:
+        cards = []
+        for idx, (line_idx, hl, ht) in enumerate(heads):
+            if hl != lvl:
+                continue
+            if generic.match(_clean_card_field(ht, "q")):
+                continue
+            body_end = len(lines)
+            first_child = None
+            for later_idx, later_lvl, _ in heads[idx + 1:]:
+                if later_lvl <= lvl:
+                    body_end = later_idx
+                    break
+                if first_child is None:
+                    first_child = later_idx
+            # 容器型标题（如 # 书名 下面马上就是 ## 卡片）正文为空：跳过，交给更深层标题。
+            if first_child is not None and not "\n".join(lines[line_idx + 1:first_child]).strip():
+                continue
+            body = "\n".join(lines[line_idx + 1:body_end])
+            q = _clean_card_field(ht, "q")
+            a = _clean_card_field(body, "a")
+            if q and a:
+                cards.append({"q": q, "a": a})
+        if cards and (len(cards), lvl) >= (len(best), best_lvl):
+            best, best_lvl = cards, lvl
+    return best
+
+
+def _parse_bold_question_cards(raw: str) -> list:
+    """解析「**问题？** 下一段答案」这种整行加粗问题的卡片。"""
+    bold = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)、]\s+)?(?:\*\*|__)(.+?)(?:\*\*|__)\s*[:：]?\s*$")
+    cards = []
+    cur = None
+    for ln in raw.splitlines():
+        m = bold.match(ln)
+        if m:
+            _finish_card(cur, cards)
+            cur = {"q": [m.group(1)], "a": []}
+            continue
+        if cur is not None:
+            cur["a"].append(ln)
+    _finish_card(cur, cards)
+    return cards
+
+
+def _front_matter_title(raw: str) -> str:
+    """从 YAML front matter 里取 title；没有就返回空字符串。"""
+    m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", raw or "", re.S)
+    if not m:
+        return ""
+    tm = re.search(r"""^title\s*:\s*["']?(.+?)["']?\s*$""", m.group(1), re.M | re.I)
+    return re.sub(r"\s+", " ", tm.group(1)).strip() if tm else ""
+
+
+def _strip_front_matter(raw: str) -> str:
+    return re.sub(r"\A---\s*\n.*?\n---\s*(?:\n|$)", "", raw or "", count=1, flags=re.S)
+
+
+def _first_md_heading(raw: str) -> str:
+    for ln in (raw or "").splitlines():
+        m = re.match(r"^\s*#\s+(.+?)\s*#*\s*$", ln)
+        if m:
+            t = _clean_card_field(m.group(1), "q")
+            if t:
+                return t
+    return ""
+
+
+def parse_qa_cards(raw: str) -> list:
+    """把粘贴的 Anki 卡片 Markdown 解析成 [{'q': 问题, 'a': 答案}, ...]。
+
+    支持：
+      - Q: / A:、Q：/ A：、Question: / Answer:、问：/ 答：、问题：/ 答案：、Front: / Back:
+      - 用 Markdown 标题当问题，标题下面的一段文字当答案（如 ### 问题 + 下一段）
+    解析不到时返回空列表。
+    """
+    raw = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    body = _strip_front_matter(raw)
+    labeled = _parse_labeled_cards(body.splitlines())
+    if labeled:
+        return labeled
+    headed = _parse_heading_cards(body)
+    bolded = _parse_bold_question_cards(body)
+    if headed and bolded:
+        return bolded if len(bolded) > len(headed) else headed
+    return headed or bolded
+
+
+def _spoken_card_block(card: dict) -> str:
+    """一张问答卡的朗读稿：问题一行、答案一行。
+
+    不在文字里加「问：/答：」前缀 —— 前端问答模板已经会给首句标「问」、末句标「答」，
+    再加一遍屏幕上会变成「问 问：…」，听着也啰嗦。
+    """
+    return (card.get("q") or "").strip() + "\n" + (card.get("a") or "").strip()
+
+
+def _map_cards_to_sentences(sents: list, blocks: list) -> list:
+    """把整篇句子区间分给每张卡片，返回 [(si, siEnd), ...]，首尾相接、不重不漏。"""
+    n = len(sents)
+    if not blocks or n <= 0:
+        return []
+    expected = [len(split_sentences(b)) for b in blocks]
+    if sum(expected) == n and all(x > 0 for x in expected):
+        out = []
+        pos = 0
+        for k in expected:
+            out.append((pos, pos + k - 1))
+            pos += k
+        return out
+    # TTS 的断句和本地 split_sentences 不完全一致时，按清洗后的字符累计比例分配。
+    block_lens = [len(re.sub(r"\s+", "", b)) or 1 for b in blocks]
+    seg_lens = [len(re.sub(r"\s+", "", s.get("text", ""))) or 1 for s in sents]
+    total_b = sum(block_lens)
+    total_s = sum(seg_lens)
+    out = []
+    start = 0
+    cum_b = 0
+    prefix = []
+    acc = 0
+    for l in seg_lens:
+        acc += l
+        prefix.append(acc)
+    for i, bl in enumerate(block_lens):
+        cum_b += bl
+        if i == len(block_lens) - 1:
+            end = n - 1
+        else:
+            target = cum_b / total_b * total_s
+            end = next((j for j, v in enumerate(prefix) if v >= target), n - 1)
+        if end < start:
+            end = start
+        if end >= n:
+            end = n - 1
+        out.append((start, end))
+        start = end + 1
+        if start >= n:
+            start = n - 1
+    # 如果后面还有卡片但已经没有句子，就把最后一张卡的 siEnd 拉到末尾。
+    if out:
+        out[-1] = (min(out[-1][0], n - 1), n - 1)
+    return out
+
+
+def _split_answer(answer: str):
+    """多行答案：第一行放一句话回答 a，其余放 explain；单行答案原样放 a。"""
+    lines = [ln.strip() for ln in (answer or "").splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return (answer or "").strip(), ""
+    return lines[0], "\n".join(lines[1:]).strip()
+
+
+def _short_card_title(q: str, limit: int = 36) -> str:
+    t = re.sub(r"\s+", " ", q or "").strip()
+    return t if len(t) <= limit else t[:limit - 1] + "…"
+
+
 def _sentence_spans(text: str):
     """按中英文句末标点、空行/换行切分句子，返回原文下标区间 [start, end)。"""
     spans = []
@@ -635,16 +892,31 @@ def main():
     ap.add_argument("--rate", type=float, default=1.0, help="语速倍数，1.0 正常")
     ap.add_argument("--engine", default="auto", choices=("auto", "edge", "qwen"),
                     help="auto=Edge 优先失败转 Qwen；edge=只用 Edge；qwen=只用 Qwen")
+    ap.add_argument("--mode", default="text", choices=("text", "cards"),
+                    help="text=普通文本；cards=问答卡片（每张卡生成本章问答按钮）")
     args = ap.parse_args()
 
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", "replace")
-        text = clean_markdown(raw)
+        mode = args.mode
+        cards = []
+        card_blocks = []
+        if mode == "cards":
+            cards = parse_qa_cards(raw)
+            if not cards:
+                print(json.dumps({"ok": False, "error": "没有解析到问答卡片。请用「问题：… / 答案：…」「Q: … / A: …」「问：… / 答：…」，或「## 问题 + 下一段答案」或整行加粗的问题；每张卡都要有答案。"}, ensure_ascii=False))
+                return 2
+            card_blocks = [_spoken_card_block(c) for c in cards]
+            text = "\n\n".join(card_blocks)
+        else:
+            text = clean_markdown(raw)
         if not text.strip():
             print(json.dumps({"ok": False, "error": "粘贴的文字清洗后是空的，没有可朗读的内容。"}, ensure_ascii=False))
             return 2
         if len(text) > 20000:
-            print(json.dumps({"ok": False, "error": "文字太长了（清洗后 %d 字，上限约 2 万字），请分两段粘贴。" % len(text)}, ensure_ascii=False))
+            msg = "文字太长了（%s后 %d 字，上限约 2 万字），请分两段粘贴。"
+            msg = msg % (("卡片朗读稿" if mode == "cards" else "清洗"), len(text))
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
             return 2
         slug = re.sub(r"[^a-z0-9_-]", "", args.slug.lower())
         if not slug:
@@ -652,8 +924,12 @@ def main():
             return 2
         title = re.sub(r"\s+", " ", args.title or "").strip()
         if not title:
-            first = next((ln.strip() for ln in text.split("\n") if ln.strip()), "粘贴朗读")
-            title = first[:28] + ("…" if len(first) > 28 else "")
+            if mode == "cards":
+                cand = _front_matter_title(raw) or _first_md_heading(raw) or cards[0]["q"] or "问答卡片"
+                cand = re.sub(r"\s+", " ", cand).strip() or "问答卡片"
+            else:
+                cand = next((ln.strip() for ln in text.split("\n") if ln.strip()), "粘贴朗读")
+            title = cand[:28] + ("…" if len(cand) > 28 else "")
 
         engine = args.engine
         raw_voice = (args.voice or "auto").strip()
@@ -735,25 +1011,54 @@ def main():
 
         is_qwen = used_engine == "qwen"
         engine_label = QWEN_MODEL_LABEL if is_qwen else "Edge TTS"
+        mode_label = "问答卡片" if mode == "cards" else "粘贴生成"
         if is_qwen:
-            source = "Qwen 3.1 TTS Flash · 粘贴生成（词级时间戳同步）"
+            source = "Qwen 3.1 TTS Flash · %s（词级时间戳同步）" % mode_label
             model = QWEN_MODEL
         else:
-            source = "Edge TTS · 粘贴生成（SentenceBoundary 时间戳）"
+            source = "Edge TTS · %s（SentenceBoundary 时间戳）" % mode_label
             model = "edge-tts"
 
+        qa_count = 0
+        qa_rel = "data/drafts/%s/qa.json" % slug
+        if mode == "cards":
+            ranges = _map_cards_to_sentences(sents, card_blocks)
+            items = []
+            for i, (card, (si, si_end)) in enumerate(zip(cards, ranges)):
+                a_one, explain = _split_answer(card["a"])
+                items.append({
+                    "id": "q%02d" % (i + 1),
+                    "si": int(si),
+                    "siEnd": int(si_end),
+                    "title": _short_card_title(card["q"]),
+                    "q": card["q"],
+                    "a": a_one,
+                    "explain": explain,
+                })
+            qa_count = len(items)
+            qa_doc = {
+                "v": 1,
+                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "chapters": {"1": {"title": title, "items": items}},
+            }
+            write_json(os.path.join(data_dir, "qa.json"), qa_doc)
+
+        meta = {
+            "book": book_id,
+            "chapter": 1,
+            "title": title,
+            "audio": audio_rel,
+            "duration": duration,
+            "leadMs": 500,
+            "source": source,
+            "tts_engine": used_engine,
+            "tts_model": model,
+            "paste_mode": mode,
+        }
+        if qa_count:
+            meta["qa_count"] = qa_count
         sentences = {
-            "meta": {
-                "book": book_id,
-                "chapter": 1,
-                "title": title,
-                "audio": audio_rel,
-                "duration": duration,
-                "leadMs": 500,
-                "source": source,
-                "tts_engine": used_engine,
-                "tts_model": model,
-            },
+            "meta": meta,
             "segments": [
                 dict(
                     {"id": i, "start": s["start"], "end": s["end"], "text": s["text"], "src": [i]},
@@ -766,6 +1071,7 @@ def main():
             "book": book_id,
             "title": title,
             "leadMs": 500,
+            "mode": mode,
             "chapters": [{
                 "chapter": 1,
                 "title": title,
@@ -775,6 +1081,8 @@ def main():
                 "count": len(sents),
             }],
         }
+        if qa_count:
+            index["qa"] = qa_rel
         write_json(os.path.join(data_dir, "ch01.sentences.json"), sentences)
         write_json(os.path.join(data_dir, "index.json"), index)
 
@@ -791,8 +1099,11 @@ def main():
             "engine": used_engine,
             "model": model,
             "model_label": engine_label,
+            "mode": mode,
             "elapsed_ms": synth_ms,
         }
+        if qa_count:
+            out["qa_count"] = qa_count
         if is_qwen:
             out["tts_usage"] = usage or {}
         if fallback_from == "edge":

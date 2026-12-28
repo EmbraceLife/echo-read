@@ -69,6 +69,13 @@
     usageStats: document.getElementById('usageStats'),
     usageRecent: document.getElementById('usageRecent'),
     usageRefresh: document.getElementById('usageRefresh'),
+    usageOpenCost: document.getElementById('usageOpenCost'),
+    costBtn: document.getElementById('costBtn'),
+    costToday: document.getElementById('costToday'),
+    costSheet: document.getElementById('costSheet'),
+    costClose: document.getElementById('costClose'),
+    costBody: document.getElementById('costBody'),
+    costUpdated: document.getElementById('costUpdated'),
     book: document.getElementById('book'),
     bookClose: document.getElementById('bookClose'),
     bookList: document.getElementById('bookList'),
@@ -108,6 +115,10 @@
     pasteBtn: document.getElementById('pasteBtn'),
     pasteSheet: document.getElementById('pasteSheet'),
     pasteClose: document.getElementById('pasteClose'),
+    pasteDesc: document.getElementById('pasteDesc'),
+    pasteModeText: document.getElementById('pasteModeText'),
+    pasteModeCards: document.getElementById('pasteModeCards'),
+    pasteModeHint: document.getElementById('pasteModeHint'),
     pasteText: document.getElementById('pasteText'),
     pasteTitle: document.getElementById('pasteTitle'),
     pasteEngine: document.getElementById('pasteEngine'),
@@ -478,8 +489,11 @@
     if (el.setWordHi) el.setWordHi.checked = S.wordHi;
     audio.playbackRate = S.rate;
 
-    // 公开镜像（GitHub Pages）没有本地 /api/paste，粘贴生成按钮只在本地服务里出现
-    if (el.pasteBtn && /\.github\.io$/i.test(location.hostname)) el.pasteBtn.classList.add('hidden');
+    // 公开镜像（GitHub Pages）没有本地 /api/paste 和用量账本，相关按钮只在本地服务里出现
+    const isPublic = /\.github\.io$/i.test(location.hostname);
+    if (el.pasteBtn && isPublic) el.pasteBtn.classList.add('hidden');
+    if (el.costBtn && isPublic) el.costBtn.classList.add('hidden');
+    if (!isPublic) refreshCostBadge();
     // 先读注册表（来源 → 书/课 → 章），选好这套内容后再接校正表、注释、正文
     loadSources();
   }
@@ -519,6 +533,8 @@
   let pasteBusy = false, pasteT0 = 0, pasteTimer = null;
   let lastPasteReceipt = null;
   let pasteVoiceEngine = '';
+  let pasteMode = 'text';          // text=普通文本；cards=问答卡片
+  let usageCache = null;
   const VOICE_LABELS = {
     'zh-CN-XiaoxiaoNeural': '晓晓 · 女声',
     'zh-CN-YunxiNeural': '云希 · 男声',
@@ -638,7 +654,9 @@
     } else {
       lines.push('· 配音 + 时间轴：Edge TTS（' + (r.voiceLabel || voiceLabel(r.voice, 'edge')) + '）· 0 token · ¥0（免费）');
     }
-    if (!r.auto) {
+    if (r.mode === 'cards') {
+      lines.push('· 问答目录：' + (Number(r.qaCount) || 0) + ' 张卡已生成本章问答按钮（本地解析 · 0 token · ¥0）');
+    } else if (!r.auto) {
       lines.push('· 自动分节：进行中…');
     } else if (r.auto.ok) {
       const u = r.auto.usage || {};
@@ -710,9 +728,43 @@
       });
   }
 
+  function updatePasteModeUI() {
+    const cards = pasteMode === 'cards';
+    if (el.pasteModeText) {
+      el.pasteModeText.classList.toggle('on', !cards);
+      el.pasteModeText.setAttribute('aria-pressed', cards ? 'false' : 'true');
+    }
+    if (el.pasteModeCards) {
+      el.pasteModeCards.classList.toggle('on', cards);
+      el.pasteModeCards.setAttribute('aria-pressed', cards ? 'true' : 'false');
+    }
+    if (el.pasteDesc) {
+      el.pasteDesc.textContent = cards
+        ? '把 Anki 问答卡片的 Markdown 贴进来：每张卡的问题和答案会逐张朗读，并自动在「本章问答」里生成可点击的按钮（点一下跳到那张卡，读完自动停）。'
+        : '把豆包的回答（或任何文字）贴进来，合成 MP3 和逐句时间轴。默认先用免费的 Edge TTS，连不上微软时会自动改用 Qwen 3.1 TTS Flash；也可以手动选。Markdown 符号会自动去掉。';
+    }
+    if (el.pasteModeHint) {
+      el.pasteModeHint.textContent = cards
+        ? '支持「问题：… / 答案：…」「Q: … / A: …」「问：… / 答：…」，也支持「## 问题 + 下一段答案」或整行加粗的问题；每张卡都必须有答案。'
+        : '生成后后台会让大模型自动分小节（按内容生成「本章问答」目录）。';
+    }
+    if (el.pasteText) {
+      el.pasteText.placeholder = cards
+        ? '把问答卡片 Markdown 粘贴到这里……\n示例：\n## 什么是间隔重复？\n在快要忘记时复习。\n\n## 为什么主动回忆？\n自己答一遍比再看十遍更牢。\n\n也支持：\n**问题：** ……\n**答案：** ……\n\n⌘/Ctrl + 回车 直接生成'
+        : '把要听的内容粘贴到这里……\n⌘/Ctrl + 回车 直接生成';
+    }
+    if (!pasteBusy && el.pasteGo) el.pasteGo.textContent = cards ? '▶ 生成问答朗读' : '▶ 生成并朗读';
+  }
+  function setPasteMode(mode) {
+    pasteMode = (mode === 'cards') ? 'cards' : 'text';
+    updatePasteModeUI();
+    try { el.pasteText.focus(); } catch (e) {}
+  }
+
   function openPaste() {
     el.pasteSheet.classList.remove('hidden');
     el.pasteStatus.classList.add('hidden');
+    updatePasteModeUI();
     fillPasteVoice(el.pasteEngine ? el.pasteEngine.value : 'auto');
     updatePasteEngineHint();
     if (!/\.github\.io$/i.test(location.hostname)) {
@@ -743,7 +795,7 @@
     pasteBusy = false;
     clearInterval(pasteTimer); pasteTimer = null;
     el.pasteGo.disabled = false; el.pasteClose.disabled = false; el.pasteCancel.disabled = false;
-    el.pasteGo.textContent = '▶ 生成并朗读';
+    el.pasteGo.textContent = pasteMode === 'cards' ? '▶ 生成问答朗读' : '▶ 生成并朗读';
   }
 
   function showPasteMsg(msg, isErr) {
@@ -755,7 +807,7 @@
   function submitPaste() {
     if (pasteBusy) return;
     const text = el.pasteText.value;
-    if (!text.trim()) { toast('先粘贴一段要朗读的文字'); try { el.pasteText.focus(); } catch (e) {} return; }
+    if (!text.trim()) { toast(pasteMode === 'cards' ? '先粘贴问答卡片的 Markdown' : '先粘贴一段要朗读的文字'); try { el.pasteText.focus(); } catch (e) {} return; }
     if (text.length > 30000) { toast('文字太长了（上限约 2 万字），请分两段粘贴', 3200); return; }
     pasteBusy = true;
     pasteT0 = Date.now();
@@ -771,7 +823,8 @@
       title: el.pasteTitle.value.trim(),
       engine: el.pasteEngine ? el.pasteEngine.value : 'auto',
       voice: el.pasteVoice.value,
-      rate: parseFloat(el.pasteRate.value) || 1
+      rate: parseFloat(el.pasteRate.value) || 1,
+      mode: pasteMode
     };
     fetch('/api/paste', {
       method: 'POST',
@@ -788,8 +841,12 @@
         const usedEngine = res.engine === 'qwen' ? 'qwen' : 'edge';
         const modelLabel = res.model_label || (usedEngine === 'qwen' ? 'Qwen 3.1 TTS Flash' : 'Edge TTS');
         const usage = res.tts_usage || null;
+        const isCards = res.mode === 'cards';
+        const qaCount = Number(res.qa_count) || 0;
         lastPasteReceipt = {
           book: res.book,
+          mode: isCards ? 'cards' : 'text',
+          qaCount: qaCount,
           count: res.count,
           duration: res.duration || 0,
           engine: usedEngine,
@@ -805,6 +862,7 @@
           totalElapsed: null
         };
         renderPasteReceipt();
+        emitUsageChanged();
         el.pasteText.value = '';
         el.pasteTitle.value = '';
         closePaste(true);
@@ -816,11 +874,25 @@
         } else {
           ttsShort = 'Edge TTS 免费（0 token · ¥0）';
         }
-        toast('生成好了：' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
-          ' · 合成 ' + elapsed + ' 秒｜' + ttsShort + '｜后台自动分节中…', 5200);
+        if (isCards) {
+          toast('生成好了：' + qaCount + ' 张问答卡 · ' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
+            ' · 合成 ' + elapsed + ' 秒｜' + ttsShort + '｜本章问答已生成 ' + qaCount + ' 个按钮', 6000);
+        } else {
+          toast('生成好了：' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
+            ' · 合成 ' + elapsed + ' 秒｜' + ttsShort + '｜后台自动分节中…', 5200);
+        }
         return refreshSources().then(function () {
           selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
-          startAutoSections(res.book, 1, lastPasteReceipt);
+          if (isCards) {
+            // 问答卡已经自带目录，不再调自动分节（省一次 API，也不会覆盖卡片目录）。
+            setTimeout(function () {
+              if (S.book === res.book && window.HPQa && !window.HPQa.isListOpen()) {
+                try { window.HPQa.openList(); } catch (e) {}
+              }
+            }, 900);
+          } else {
+            startAutoSections(res.book, 1, lastPasteReceipt);
+          }
         });
       })
       .catch(function (e) {
@@ -2577,12 +2649,163 @@
     });
   }
 
+  /* ==================== 顶栏今日费用 + API 费用面板 ==================== */
+  function fetchUsageSummary() {
+    return fetch('/api/usage?days=30', { cache: 'no-cache' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok) throw new Error((j && j.error) || 'bad usage response');
+        return j;
+      });
+  }
+  function refreshCostBadge() {
+    if (!el.costBtn || !el.costToday || /\.github\.io$/i.test(location.hostname)) return;
+    return fetchUsageSummary().then(function (j) {
+      usageCache = j;
+      el.costToday.textContent = fmtMoney(j.today && j.today.cost_cny);
+      el.costBtn.classList.remove('hidden');
+      if (el.costSheet && !el.costSheet.classList.contains('hidden')) renderCostPanel(j);
+    }).catch(function () {
+      if (!usageCache && el.costBody && el.costSheet && !el.costSheet.classList.contains('hidden')) {
+        el.costBody.innerHTML = '';
+        const p = document.createElement('p');
+        p.className = 'dim tiny';
+        p.textContent = '读取费用记录失败，稍后再点一次「今日」试试。';
+        el.costBody.appendChild(p);
+      }
+    });
+  }
+  function costNode(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function renderCostPanel(j) {
+    if (!el.costBody) return;
+    const all = j.all || {};
+    const today = j.today || {};
+    const avg = j.avg || {};
+    const models = Array.isArray(j.by_model_all) ? j.by_model_all : [];
+    const totalAll = Number(all.cost_cny) || 0;
+    el.costBody.innerHTML = '';
+
+    const grid = costNode('div', 'cost-grid');
+
+    // 1) 从开始到现在总共花了多少，按模型列出明细
+    const c1 = costNode('div', 'cost-card primary');
+    c1.appendChild(costNode('div', 'cost-k', '从开始到现在'));
+    c1.appendChild(costNode('div', 'cost-v', fmtMoney(totalAll)));
+    let d1 = '共 ' + (Number(all.requests) || 0) + ' 次调用';
+    if (Number(all.failed) > 0) d1 += '（失败 ' + Number(all.failed) + ' 次）';
+    if (avg.first_date) d1 += ' · 自 ' + avg.first_date + ' 起';
+    if (Number(avg.active_days) > 0) d1 += ' · 有调用 ' + Number(avg.active_days) + ' 天';
+    c1.appendChild(costNode('div', 'cost-d', d1));
+    grid.appendChild(c1);
+
+    // 2) 按天平均
+    const c2 = costNode('div', 'cost-card');
+    const calDays = Number(avg.calendar_days) || 0;
+    const activeDays = Number(avg.active_days) || 0;
+    c2.appendChild(costNode('div', 'cost-k', '每天平均'));
+    c2.appendChild(costNode('div', 'cost-v', calDays ? fmtMoney(avg.daily_cny) + ' / 天' : '—'));
+    let d2;
+    if (calDays) {
+      d2 = '按 ' + calDays + ' 天算（自首次使用起，含没有调用费的日子）';
+      if (activeDays && activeDays !== calDays) {
+        d2 += ' · 有调用的 ' + activeDays + ' 天，活跃日均 ' + fmtMoney(avg.active_daily_cny);
+      } else if (activeDays) {
+        d2 += ' · 有调用 ' + activeDays + ' 天';
+      }
+    } else {
+      d2 = '还没有调用记录';
+    }
+    c2.appendChild(costNode('div', 'cost-d', d2));
+    grid.appendChild(c2);
+
+    // 3) 今天累计
+    const c3 = costNode('div', 'cost-card');
+    c3.appendChild(costNode('div', 'cost-k', '今日 · ' + (today.date || '')));
+    c3.appendChild(costNode('div', 'cost-v', fmtMoney(today.cost_cny)));
+    let d3 = (Number(today.requests) || 0) + ' 次调用';
+    const byPurpose = today.by_purpose || {};
+    const purposeParts = Object.keys(byPurpose).map(function (k) {
+      const p = byPurpose[k] || {};
+      return (p.label || k) + ' ' + fmtMoney(p.cost_cny);
+    });
+    if (purposeParts.length) d3 += ' · ' + purposeParts.join(' · ');
+    c3.appendChild(costNode('div', 'cost-d', d3));
+    grid.appendChild(c3);
+
+    el.costBody.appendChild(grid);
+
+    // 各模型总费用
+    const sec = costNode('div', 'cost-section');
+    sec.appendChild(costNode('div', 'cost-section-title', '各模型总费用（从开始到现在）'));
+    if (!models.length) {
+      sec.appendChild(costNode('div', 'cost-d', '还没有 API 调用记录。用 Qwen TTS 合成或让模型自动分节后，这里会自动出现分模型的费用。'));
+    } else {
+      const list = costNode('div', 'cost-models');
+      models.forEach(function (m) {
+        const row = costNode('div', 'cost-model');
+        const top = costNode('div', 'cost-model-top');
+        top.appendChild(costNode('span', 'cost-model-name', m.model_label || m.model || '未知模型'));
+        top.appendChild(costNode('span', 'cost-model-cost', fmtMoney(m.cost_cny)));
+        row.appendChild(top);
+        const share = totalAll > 0 ? (Number(m.cost_cny) || 0) / totalAll * 100 : 0;
+        const details = [];
+        if (m.provider_label) details.push(m.provider_label);
+        details.push((Number(m.requests) || 0) + ' 次调用');
+        details.push(fmtTok(m.total_tokens) + ' tokens');
+        if (totalAll > 0) details.push('占比 ' + (Math.round(share * 10) / 10) + '%');
+        if (Array.isArray(m.purposes) && m.purposes.length) {
+          const pl = { auto_sections: '自动分节', tts: '配音合成' };
+          details.push(m.purposes.map(function (x) { return pl[x] || x; }).join(' / '));
+        }
+        row.appendChild(costNode('div', 'cost-model-detail', details.join(' · ')));
+        const bar = costNode('div', 'cost-bar');
+        const fill = document.createElement('i');
+        fill.style.width = Math.max(0, Math.min(100, share)).toFixed(1) + '%';
+        bar.appendChild(fill);
+        row.appendChild(bar);
+        list.appendChild(row);
+      });
+      sec.appendChild(list);
+    }
+    el.costBody.appendChild(sec);
+
+    if (el.costUpdated) {
+      let when = '';
+      if (j.updated_at) when = String(j.updated_at).replace('T', ' ').slice(0, 16);
+      el.costUpdated.textContent = (when ? '更新于 ' + when + ' · ' : '') +
+        '共 ' + (Number(all.requests) || 0) + ' 次调用 · 按服务商公开价估算';
+    }
+  }
+  function openCostSheet() {
+    if (!el.costSheet) return;
+    if (/\.github\.io$/i.test(location.hostname)) return;
+    el.costSheet.classList.remove('hidden');
+    if (usageCache) renderCostPanel(usageCache);
+    else {
+      el.costBody.innerHTML = '';
+      const p = document.createElement('p');
+      p.className = 'dim tiny';
+      p.textContent = '正在读取费用记录…';
+      el.costBody.appendChild(p);
+    }
+    refreshCostBadge();
+  }
+  function closeCostSheet() {
+    if (el.costSheet) el.costSheet.classList.add('hidden');
+  }
+
   function loadUsage() {
     if (!el.usageStats || /\.github\.io$/i.test(location.hostname)) return;
     fetch('/api/usage?days=30', { cache: 'no-cache' })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j || !j.ok) return;
+        usageCache = j;
         renderUsage(j);
       })
       .catch(function () {
@@ -3613,6 +3836,8 @@
       el.pasteClose.addEventListener('click', function () { closePaste(); });
       el.pasteCancel.addEventListener('click', function () { closePaste(); });
       el.pasteGo.addEventListener('click', submitPaste);
+      if (el.pasteModeText) el.pasteModeText.addEventListener('click', function () { setPasteMode('text'); });
+      if (el.pasteModeCards) el.pasteModeCards.addEventListener('click', function () { setPasteMode('cards'); });
       if (el.pasteEngine) {
         el.pasteEngine.addEventListener('change', function () {
           fillPasteVoice(el.pasteEngine.value);
@@ -3926,7 +4151,16 @@
 
     if (el.setLlmSave) el.setLlmSave.addEventListener('click', saveLlmConfig);
     if (el.usageRefresh) el.usageRefresh.addEventListener('click', loadUsage);
+    if (el.costBtn) el.costBtn.addEventListener('click', function () {
+      if (el.costSheet && !el.costSheet.classList.contains('hidden')) closeCostSheet(); else openCostSheet();
+    });
+    if (el.costClose) el.costClose.addEventListener('click', closeCostSheet);
+    if (el.usageOpenCost) el.usageOpenCost.addEventListener('click', function () {
+      closePanel();
+      openCostSheet();
+    });
     document.addEventListener('hp-usage', function () {
+      refreshCostBadge();
       if (el.panel && !el.panel.classList.contains('hidden')) loadUsage();
     });
     el.exportBtn.addEventListener('click', doExport);

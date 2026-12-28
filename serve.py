@@ -505,6 +505,44 @@ def _usage_totals(records):
     return tot
 
 
+def _usage_by_purpose(records):
+    """按用途（自动分节 / 配音）汇总，给今日卡片显示一句明细。"""
+    groups = {}
+    for r in records:
+        p = str(r.get("purpose") or "other")
+        groups.setdefault(p, []).append(r)
+    labels = {"auto_sections": "自动分节", "tts": "配音合成"}
+    out = {}
+    for k, v in groups.items():
+        tot = _usage_totals(v)
+        tot["label"] = labels.get(k, k)
+        out[k] = tot
+    return out
+
+
+def _usage_by_model_all(records):
+    """从开始到现在按模型汇总（含每个模型的调用次数、token、费用）。"""
+    groups = {}
+    for r in records:
+        key = "%s|%s" % (r.get("provider") or "", r.get("model") or r.get("model_label") or "未知")
+        groups.setdefault(key, {"provider": r.get("provider") or "",
+                                "provider_label": r.get("provider_label") or "",
+                                "model": r.get("model") or "",
+                                "model_label": r.get("model_label") or r.get("model") or "未知",
+                                "purposes": set()}).setdefault("_recs", []).append(r)
+        if r.get("purpose"):
+            groups[key]["purposes"].add(str(r.get("purpose")))
+    out = []
+    for key, g in groups.items():
+        row = {k: v for k, v in g.items() if k not in ("_recs", "purposes")}
+        row.update(_usage_totals(g["_recs"]))
+        row["key"] = key
+        row["purposes"] = sorted(g["purposes"])
+        out.append(row)
+    out.sort(key=lambda x: (-float(x.get("cost_cny") or 0), -int(x.get("requests") or 0), x.get("model_label") or ""))
+    return out
+
+
 def usage_summary(days=30):
     t = _bj_now()
     today = t.strftime("%Y-%m-%d")
@@ -519,13 +557,40 @@ def usage_summary(days=30):
         key = str(r.get("model_label") or r.get("model") or "未知")
         by_model.setdefault(key, []).append(r)
     recent = sorted(recs, key=lambda r: str(r.get("ts") or ""), reverse=True)[:20]
+    all_tot = _usage_totals(recs)
+    dates = sorted({str(r.get("ts") or "")[:10] for r in recs
+                    if re.match(r"^\d{4}-\d{2}-\d{2}$", str(r.get("ts") or "")[:10])})
+    first_date = dates[0] if dates else ""
+    last_date = dates[-1] if dates else ""
+    calendar_days = 0
+    if first_date:
+        try:
+            first_d = datetime.strptime(first_date, "%Y-%m-%d").date()
+            calendar_days = max(1, (t.date() - first_d).days + 1)
+        except Exception:
+            calendar_days = 0
+    active_days = len(dates)
+    total_cost = float(all_tot.get("cost_cny") or 0)
+    daily_avg = round(total_cost / calendar_days, 6) if calendar_days else 0.0
+    active_daily_avg = round(total_cost / active_days, 6) if active_days else 0.0
+    today_obj = {"date": today, **_usage_totals(today_r), "by_purpose": _usage_by_purpose(today_r)}
     return {
-        "today": {"date": today, **_usage_totals(today_r)},
+        "today": today_obj,
         "week": {"from": week_from, "to": today, **_usage_totals(week_r)},
         "month": {"key": month, **_usage_totals(month_r)},
-        "all": _usage_totals(recs),
+        "all": all_tot,
+        "avg": {
+            "first_date": first_date,
+            "last_date": last_date,
+            "calendar_days": calendar_days,
+            "active_days": active_days,
+            "daily_cny": daily_avg,
+            "active_daily_cny": active_daily_avg,
+        },
         "by_model": {k: _usage_totals(v) for k, v in by_model.items()},
+        "by_model_all": _usage_by_model_all(recs),
         "recent": recent,
+        "updated_at": _now_iso(),
         "days": days,
         "currency": "CNY",
         "unit": "元 / 百万 token",
@@ -1069,6 +1134,9 @@ class Handler(SimpleHTTPRequestHandler):
         engine = str(body.get("engine") or "auto").strip().lower()
         if engine not in PASTE_ENGINES:
             engine = "auto"
+        mode = str(body.get("mode") or "text").strip().lower()
+        if mode not in ("text", "cards"):
+            mode = "text"
         try:
             rate = float(body.get("rate") or 1.0)
         except (TypeError, ValueError):
@@ -1090,7 +1158,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._reply_json(500, {"ok": False, "error": "找不到 tools/paste_tts.py"})
         cmd = [self._paste_python(), script, "--root", ROOT, "--slug", slug,
                "--title", title, "--voice", voice, "--rate", str(rate),
-               "--engine", engine]
+               "--engine", engine, "--mode", mode]
         try:
             proc = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=PASTE_TIMEOUT)
@@ -1123,7 +1191,9 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             self._register_draft(book_id, res.get("title") or "粘贴朗读",
                                  res.get("count") or 0, res.get("duration") or 0,
-                                 engine_label=engine_label)
+                                 engine_label=engine_label,
+                                 mode=res.get("mode") or mode,
+                                 qa_count=int(res.get("qa_count") or 0))
         except Exception as e:
             return self._reply_json(500, {"ok": False, "error": "登记到 sources.json 失败：%s" % e})
         if res.get("engine") == "qwen":
@@ -1160,7 +1230,8 @@ class Handler(SimpleHTTPRequestHandler):
         res["source"] = "drafts"
         return self._reply_json(200, res)
 
-    def _register_draft(self, book_id, title, count, duration, engine_label="Edge TTS"):
+    def _register_draft(self, book_id, title, count, duration, engine_label="Edge TTS",
+                        mode="text", qa_count=0):
         """把新草稿登记进 data/sources.json 的「我的粘贴」来源；最新的排最前。"""
         spath = os.path.join(ROOT, "data", "sources.json")
         with open(spath, encoding="utf-8") as f:
@@ -1173,7 +1244,11 @@ class Handler(SimpleHTTPRequestHandler):
             src = {"id": "drafts", "title": "我的粘贴", "kind": "course", "books": []}
             srcs.append(src)
         books = [b for b in (src.get("books") or []) if b.get("id") != book_id]
-        note = "%s 粘贴生成 · %s 句 · %s" % (engine_label, count, self._fmt_secs(duration))
+        if mode == "cards" and qa_count:
+            note = "%s 问答卡片 · %d 问 · %s 句 · %s" % (
+                engine_label, qa_count, count, self._fmt_secs(duration))
+        else:
+            note = "%s 粘贴生成 · %s 句 · %s" % (engine_label, count, self._fmt_secs(duration))
         entry = {
             "id": book_id,
             "title": title,

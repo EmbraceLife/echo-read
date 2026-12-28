@@ -47,6 +47,7 @@
     <span id="timerInfo" class="dim small hidden"></span>
   </div>
   <div class="top-right">
+    <button id="costBtn" class="chip cost-chip hidden" type="button" title="查看 EchoRead 的 API 费用统计">今日 <span id="costToday">¥0</span></button>
     <span id="timecode" class="mono small">0:00 / 0:00</span>
     <button id="speedBtn" class="chip">0.9x</button>
     <button id="helpBtn" class="chip icon" aria-label="快捷键" title="快捷键">⌨</button>
@@ -99,9 +100,14 @@
   <div class="sheet-head">
     <div>
       <div class="sheet-word">粘贴生成朗读</div>
-      <div class="dim tiny">把豆包的回答（或任何文字）贴进来，合成 MP3 和逐句时间轴。默认先用免费的 Edge TTS，连不上微软时会自动改用 Qwen 3.1 TTS Flash；也可以手动选。Markdown 符号会自动去掉。</div>
+      <div id="pasteDesc" class="dim tiny">把豆包的回答（或任何文字）贴进来，合成 MP3 和逐句时间轴。默认先用免费的 Edge TTS，连不上微软时会自动改用 Qwen 3.1 TTS Flash；也可以手动选。Markdown 符号会自动去掉。</div>
     </div>
     <button id="pasteClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <div class="paste-modes" role="group" aria-label="粘贴模式">
+    <button type="button" id="pasteModeText" class="chip on" aria-pressed="true">📄 普通文本</button>
+    <button type="button" id="pasteModeCards" class="chip" aria-pressed="false">🃏 粘贴卡片（问答）</button>
+    <span id="pasteModeHint" class="dim tiny"></span>
   </div>
   <textarea id="pasteText" rows="7" placeholder="把要听的内容粘贴到这里……&#10;⌘/Ctrl + 回车 直接生成"></textarea>
   <div class="paste-row">
@@ -152,6 +158,19 @@
     <div class="paste-list-head dim tiny">我的粘贴草稿（点「打开」继续听；不要了就删掉）</div>
     <div id="pasteList" class="paste-list"></div>
   </div>
+</div>
+
+<!-- API 费用面板：点顶栏「今日 ¥…」打开 -->
+<div id="costSheet" class="sheet cost-sheet hidden" role="dialog" aria-label="API 费用统计">
+  <div class="sheet-head">
+    <div>
+      <div class="sheet-word">API 费用</div>
+      <div class="dim tiny">按各服务商公开价估算 · 单位人民币 · 按北京时间每天 0 点切日</div>
+    </div>
+    <button id="costClose" class="chip icon" aria-label="关闭">✕</button>
+  </div>
+  <div id="costBody" class="cost-body"></div>
+  <div id="costUpdated" class="cost-updated dim tiny"></div>
 </div>
 
 <!-- 词卡 -->
@@ -349,7 +368,10 @@
     <div id="usageStats" class="usage-stats"></div>
     <div class="row split">
       <span class="dim tiny">最近调用</span>
-      <button id="usageRefresh" type="button" class="chip">↻ 刷新用量</button>
+      <span>
+        <button id="usageOpenCost" type="button" class="chip">查看完整 API 费用</button>
+        <button id="usageRefresh" type="button" class="chip">↻ 刷新用量</button>
+      </span>
     </div>
     <div id="usageRecent" class="usage-recent"></div>
     <div class="row split">
