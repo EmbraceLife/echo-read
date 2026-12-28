@@ -27,6 +27,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -36,6 +37,15 @@ QWEN_MODEL = "qwen-audio-3.1-tts-flash"
 QWEN_MODEL_LABEL = "Qwen 3.1 TTS Flash"
 QWEN_GENERIC_URL = "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
 QWEN_WORKSPACE_URL = "https://%s.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
+
+# 单次粘贴允许的最大字数（清洗/拼成朗读稿后）。约 12 万 token，覆盖 5 万～10 万 token 的整份材料。
+PASTE_MAX_CLEAN_CHARS = 200000
+# 两道引擎的单次请求都有服务端上限：Qwen 3.1 TTS Flash 单次约 2 万「字符」（中文约 1 字算 1.7～2），
+# 这里按 9000 字切块；Edge TTS 也按同样大小切，失败面更小。块与块之间自动拼成同一个 chapter。
+TTS_CHUNK_CHARS = 9000
+QWEN_CHUNK_CHARS = 9000
+EDGE_CHUNK_CHARS = 9000
+QWEN_TIMEOUT = 600.0
 
 EDGE_VOICE_LABELS = {
     "zh-CN-XiaoxiaoNeural": "晓晓 · 女声",
@@ -609,6 +619,217 @@ def build_sentences_from_words(words: list, original_text: str) -> list:
         prev_end = seg["end"]
     return out
 
+
+def _pack_text_units(units: list, limit: int) -> list:
+    """把段落/卡片/句子按 limit 字贪心拼成若干块，优先不拆开一个完整单元。"""
+    chunks = []
+    cur = []
+    cur_len = 0
+
+    def flush():
+        nonlocal cur, cur_len
+        if cur:
+            chunks.append("\n\n".join(cur).strip())
+            cur = []
+            cur_len = 0
+
+    def add_piece(piece: str):
+        nonlocal cur_len
+        piece = (piece or "").strip()
+        if not piece:
+            return
+        extra = len(piece) + (2 if cur else 0)
+        if cur and cur_len + extra > limit:
+            flush()
+            extra = len(piece)
+        cur.append(piece)
+        cur_len += extra
+
+    for unit in units or []:
+        unit = (unit or "").strip()
+        if not unit:
+            continue
+        if len(unit) <= limit:
+            add_piece(unit)
+            continue
+        paras = [x.strip() for x in re.split(r"\n\s*\n", unit) if x.strip()]
+        if len(paras) > 1:
+            for para in paras:
+                if len(para) <= limit:
+                    add_piece(para)
+                else:
+                    sents = [x["text"].strip() for x in split_sentences(para)]
+                    if sents and all(len(x) <= limit for x in sents):
+                        for sen in sents:
+                            add_piece(sen)
+                    else:
+                        for k in range(0, len(para), limit):
+                            add_piece(para[k:k + limit])
+        else:
+            sents = [x["text"].strip() for x in split_sentences(unit)]
+            if sents and all(len(x) <= limit for x in sents):
+                for sen in sents:
+                    add_piece(sen)
+            else:
+                for k in range(0, len(unit), limit):
+                    add_piece(unit[k:k + limit])
+    flush()
+    return chunks
+
+
+def split_tts_chunks(text: str, blocks: list = None, limit: int = TTS_CHUNK_CHARS) -> list:
+    """按卡片块（问答模式）或空行段落（普通文本）切成不超过 limit 字的 TTS 块。"""
+    if blocks:
+        units = [b for b in blocks if (b or "").strip()]
+    else:
+        units = [x.strip() for x in re.split(r"\n\s*\n", text or "") if x.strip()]
+    return _pack_text_units(units, limit) or ([text.strip()] if text and text.strip() else [])
+
+
+def _id3v2_length(data: bytes) -> int:
+    if len(data) >= 10 and data[:3] == b"ID3":
+        sz = data[6:10]
+        size = (sz[0] << 21) | (sz[1] << 14) | (sz[2] << 7) | sz[3]
+        return 10 + size + (10 if data[5] & 0x10 else 0)
+    return 0
+
+
+def _strip_id3v2(data: bytes) -> bytes:
+    n = _id3v2_length(data)
+    return data[n:] if 0 < n < len(data) else data
+
+
+_MP3_BR_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+_MP3_BR_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+
+
+def _mp3_bitrate_bps(data: bytes) -> int:
+    """读第一帧 MPEG Audio Layer III 的码率（Edge 48kbps / Qwen 160kbps 都是 CBR）。"""
+    b = _strip_id3v2(data)
+    for i in range(min(len(b) - 4, 4096)):
+        if b[i] == 0xFF and (b[i + 1] & 0xE0) == 0xE0:
+            h = int.from_bytes(b[i:i + 4], "big")
+            ver = (h >> 19) & 3
+            layer = (h >> 17) & 3
+            bri = (h >> 12) & 0xF
+            sri = (h >> 10) & 3
+            if bri in (0, 15) or sri == 3 or layer != 1:
+                continue
+            table = _MP3_BR_V1_L3 if ver == 3 else _MP3_BR_V2_L3
+            kbps = table[bri]
+            if kbps:
+                return kbps * 1000
+    return 0
+
+
+def _mp3_duration(data: bytes, fallback: float = 0.0) -> float:
+    """按 CBR 字节数算时长（秒）；ID3 头不算播放时间。"""
+    b = _strip_id3v2(data)
+    bps = _mp3_bitrate_bps(data)
+    if b and bps:
+        return round(len(b) * 8.0 / bps, 3)
+    return round(float(fallback or 0.0), 3)
+
+
+def edge_synth_long(text: str, voice: str, rate: str, blocks: list = None):
+    """Edge TTS 长文：按 9000 字分块合成，再拼成同一段 MP3 + 连续时间轴。"""
+    chunks = split_tts_chunks(text, blocks=blocks, limit=EDGE_CHUNK_CHARS)
+    if len(chunks) <= 1:
+        return asyncio.run(synth(text, voice, rate))
+    audio_parts = []
+    all_sents = []
+    offset = 0.0
+    for idx, ch in enumerate(chunks):
+        last_err = None
+        audio = None
+        sents = None
+        for attempt in range(2):
+            try:
+                audio, sents = asyncio.run(synth(ch, voice, rate))
+                if not audio or not sents:
+                    raise RuntimeError("Edge TTS 没有返回音频或句级时间戳")
+                break
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    time.sleep(1.0)
+        if not audio or not sents:
+            raise last_err or RuntimeError("Edge TTS 没有返回音频")
+        dur = _mp3_duration(audio, fallback=(sents[-1]["end"] if sents else 0.0))
+        for seg in sents:
+            seg = dict(seg)
+            seg["start"] = round(float(seg["start"]) + offset, 3)
+            seg["end"] = round(float(seg["end"]) + offset, 3)
+            all_sents.append(seg)
+        audio_parts.append(audio if idx == 0 else _strip_id3v2(audio))
+        offset += dur
+    return b"".join(audio_parts), all_sents
+
+
+def qwen_synth_long(text: str, voice: str, rate: float, key: str, workspace: str = "",
+                    timeout: float = QWEN_TIMEOUT, blocks: list = None):
+    """Qwen 3.1 TTS Flash 长文：按 9000 字分块并发请求，拼成同一段 MP3 + 连续词/句时间轴。"""
+    chunks = split_tts_chunks(text, blocks=blocks, limit=QWEN_CHUNK_CHARS)
+    if len(chunks) <= 1:
+        return qwen_synth(text, voice, rate, key, workspace, timeout=timeout)
+
+    def run_chunk(ch: str):
+        last_err = None
+        for attempt in range(2):
+            try:
+                return qwen_synth(ch, voice, rate, key, workspace, timeout=timeout)
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    time.sleep(2.0)
+        raise last_err
+
+    results = [None] * len(chunks)
+    err = None
+    with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as ex:
+        fut_map = {ex.submit(run_chunk, ch): i for i, ch in enumerate(chunks)}
+        for fut in as_completed(fut_map):
+            i = fut_map[fut]
+            try:
+                results[i] = fut.result()
+            except Exception as e:
+                if err is None:
+                    err = e
+    if err is not None:
+        raise err
+
+    audio_parts = []
+    all_sents = []
+    usage_total = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "characters": 0}
+    offset = 0.0
+    used_voice = voice
+    last_rid = ""
+    for idx, (audio, sents, usage, qvoice, rid) in enumerate(results):
+        if idx == 0:
+            used_voice = qvoice
+            last_rid = rid
+        for k in usage_total:
+            usage_total[k] += int((usage or {}).get(k) or 0)
+        dur = _mp3_duration(audio, fallback=(sents[-1]["end"] if sents else 0.0))
+        for seg in sents:
+            seg = dict(seg)
+            seg["start"] = round(float(seg["start"]) + offset, 3)
+            seg["end"] = round(float(seg["end"]) + offset, 3)
+            if seg.get("words"):
+                seg["words"] = [
+                    dict(w, start=round(float(w["start"]) + offset, 3),
+                         end=round(float(w["end"]) + offset, 3))
+                    for w in seg["words"]
+                ]
+            all_sents.append(seg)
+        audio_parts.append(audio if idx == 0 else _strip_id3v2(audio))
+        offset += dur
+    audio = b"".join(audio_parts)
+    if not audio:
+        raise RuntimeError("Qwen TTS 没有返回音频，请再试一次。")
+    return audio, all_sents, usage_total, used_voice, last_rid
+
+
 def pick_voice(text: str, voice: str) -> str:
     """voice=auto 时按文字里汉字多不多选中文/英文默认音色。"""
     v = (voice or "").strip()
@@ -917,8 +1138,8 @@ def main():
         if not text.strip():
             print(json.dumps({"ok": False, "error": "粘贴的文字清洗后是空的，没有可朗读的内容。"}, ensure_ascii=False))
             return 2
-        if len(text) > 20000:
-            msg = "文字太长了（%s后 %d 字，上限约 2 万字），请分两段粘贴。"
+        if len(text) > PASTE_MAX_CLEAN_CHARS:
+            msg = "文字太长了（%s后 %d 字，上限约 20 万字、约 12 万 token），请分两段粘贴。"
             msg = msg % (("卡片朗读稿" if mode == "cards" else "清洗"), len(text))
             print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
             return 2
@@ -951,7 +1172,8 @@ def main():
         if engine in ("auto", "edge"):
             edge_voice = pick_voice(text, "auto" if is_qwen_voice else raw_voice)
             try:
-                audio, sents = asyncio.run(synth(text, edge_voice, edge_rate(args.rate)))
+                _blocks = card_blocks if mode == "cards" else None
+                audio, sents = edge_synth_long(text, edge_voice, edge_rate(args.rate), blocks=_blocks)
                 if not audio:
                     raise RuntimeError("Edge TTS 没有返回音频")
                 if not sents:
@@ -983,8 +1205,9 @@ def main():
                 return 4
             qvoice = raw_voice if is_qwen_voice else qwen_voice_for(raw_voice, text)
             try:
-                audio, sents, usage, qvoice, _rid = qwen_synth(
-                    text, qvoice, args.rate, key, workspace)
+                _blocks = card_blocks if mode == "cards" else None
+                audio, sents, usage, qvoice, _rid = qwen_synth_long(
+                    text, qvoice, args.rate, key, workspace, timeout=QWEN_TIMEOUT, blocks=_blocks)
                 used_engine = "qwen"
                 used_voice = qvoice
                 if fallback_reason:

@@ -73,8 +73,8 @@ PASTE_QWEN_VOICES = {
 }
 PASTE_VOICES = PASTE_EDGE_VOICES | PASTE_QWEN_VOICES
 PASTE_ENGINES = {"auto", "edge", "qwen"}
-PASTE_MAX_CHARS = 30000          # 清洗前上限（清洗后 2 万字，防止一下贴一本书）
-PASTE_TIMEOUT = 900              # 秒；超长文本联网合成最多等 15 分钟
+PASTE_MAX_CHARS = 200000         # 清洗前上限（约 12 万 token，覆盖 5 万～10 万 token 材料）
+PASTE_TIMEOUT = 3600             # 秒；超长文本联网合成最多等 60 分钟
 # 粘贴落盘的两个收藏夹：drafts=临时草稿；review_cards=长期收集的复习卡
 PASTE_COLLECTIONS = {
     "drafts": {"title": "我的粘贴", "noun": "草稿"},
@@ -198,16 +198,18 @@ PASTE_NORMALIZE_CARDS_SYSTEM = """你是 Anki 问答卡片编辑。用户会粘�
 {"title":"不超过28字的标题","cards":[{"q":"问题","a":"答案"}]}
 
 整理规则：
-1. 识别原文中所有独立的问题和答案对，包括 Q/A、问/答、Front/Back、Markdown 标题加正文、加粗问题、表格、笔记和讲义。原文已经是卡片就逐张保留，只清洗格式，不合并、不遗漏、不编造。
-2. 如果原文不是显式问答，按每个可考核的知识点拆成一张卡：问题要具体、单一、能在几秒内回答；答案要完整准确、适合朗读，一般一到三句；复杂答案可保留分行，但不要写成一大段。
-3. 问题不要用「请解释……」「谈谈……」这类空泛开放题；一张卡只问一件事，不要在问题里直接泄露答案。同一个知识点不要重复造多张卡。
-4. 清洗每张卡的 q 和 a：去掉 Markdown 标记、代码围栏、表格竖线、星号、反引号、转义符、HTML 实体，以及「问：」「答：」「Q:」「A:」「问题：」「答案：」等标签前缀；保留数字、专有名词、命令和必要代码。q 压成一行，a 可以多行。
+1. 识别原文中所有独立的问题和答案对，包括 Q/A、问/答、正面/背面、Front/Back、Markdown 标题加正文、加粗问题、表格、笔记和讲义。**原文已经是问答或 Anki 卡片（尤其是带「一句话回答」和多段解释的长卡）时，必须逐张原样保留：一个原有问题就对应一张卡，不许合并、遗漏、改写、压缩、概括、删减解释，也不许把一张长卡拆成多张。只清洗格式标记，把这张卡答案里的所有段落、小标题文字、例子、数字和收尾总结全部放进同一个 a 字段，段落之间用换行分隔。原文答案有多长就保留多长，绝对不要因为答案长就缩成一两句。**
+2. 只有原文不是显式问答时，才按可考核的知识点拆卡：问题要具体、单一；答案要完整准确、适合朗读，原文里的解释、例子和数字都要保留；复杂答案可以多段，不要丢细节。
+3. 问题不要用「请解释……」「谈谈……」这类空泛开放题；一张卡只问一件事，不要在问题里直接泄露答案。原文已有的问题不要改写。
+4. 清洗每张卡的 q 和 a：只去掉 Markdown 星号、代码围栏、表格竖线、反引号、转义符、HTML 实体、标题井号，以及「问：」「答：」「Q:」「A:」「问题：」「答案：」「正面：」「一句话回答：」等标签前缀；保留数字、专有名词、命令、路径和必要代码，也保留答案内部的小标题文字（去掉前后的星号即可）。q 压成一行，a 必须保留原文段落换行。
 5. 每张卡必须有非空答案，不能写「略」「见原文」；答案不确定时保持原文表述，不要补猜。
-6. 卡片数量按原文的知识单元决定，宁可多拆一张卡，也不要漏掉一个知识点；但原文里同一句话不要重复拆成多张。
+6. 卡片数量按原文决定：原文本来就是 80 张卡就输出 80 张，原文不是问答才按知识点拆；同一句话不要重复拆成多张。
 7. 不要输出 Markdown、代码围栏、解释或前后寒暄，只输出 JSON。"""
 
-# 粘贴生成里的「AI 自动整理」最多允许输出的 token；实际按输入长度动态放大，避免长文被截断。
-PASTE_NORM_MAX_TOKENS = 16000
+# 粘贴生成里的「AI 自动整理」：超长原文按小块分别整理再合并，避免单次输出被截断。
+PASTE_NORM_CHUNK_CHARS = 24000
+PASTE_NORM_MAX_TOKENS = 24000
+PASTE_NORM_TIMEOUT = 300
 
 
 def _clean_norm_title(raw, fallback=""):
@@ -1049,7 +1051,8 @@ def normalize_paste_with_fallback(text, mode, title_hint, cfg, meta=None):
             m["fallback_from"] = attempts[-1].get("model") or ""
         try:
             norm, rec = _call_one_model(prov, model, messages, 0, cfg, m,
-                                        purpose="normalize", max_tokens=max_tokens, parser=parse)
+                                        purpose="normalize", timeout=PASTE_NORM_TIMEOUT,
+                                        max_tokens=max_tokens, parser=parse)
             attempts.append({
                 "provider": prov, "provider_label": _provider_label(prov), "model": model,
                 "model_label": _model_label(prov, model), "ok": True, "usage": rec,
@@ -1091,6 +1094,141 @@ def normalize_paste_with_fallback(text, mode, title_hint, cfg, meta=None):
     err = LLMAttemptError(msg, code="llm_failed", friendly=msg)
     err.attempts = attempts
     raise err
+
+
+def _split_normalize_chunks(text, limit=PASTE_NORM_CHUNK_CHARS):
+    """把超长原文切成不超过 limit 字的块，优先按 Markdown 标题/分隔线、空行、句子切。"""
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    starts = [0]
+    for m in re.finditer(r"(?m)^(?=#{1,6}\s|---\s*$)", text):
+        if m.start() > 0:
+            starts.append(m.start())
+    segs = []
+    for i, a in enumerate(starts):
+        b = starts[i + 1] if i + 1 < len(starts) else len(text)
+        if b > a:
+            segs.append(text[a:b])
+
+    def split_oversized(seg):
+        if len(seg) <= limit:
+            return [seg]
+        paras = [x.strip() for x in re.split(r"\n\s*\n", seg) if x.strip()]
+        out = []
+        for para in paras:
+            if len(para) <= limit:
+                out.append(para)
+                continue
+            sents = re.findall(r"[^。！？!?；;\n]*[。！？!?；;\n]|[^。！？!?；;\n]+", para)
+            cur = ""
+            for sen in sents:
+                if len(sen) > limit:
+                    if cur.strip():
+                        out.append(cur.strip()); cur = ""
+                    for k in range(0, len(sen), limit):
+                        out.append(sen[k:k + limit])
+                elif cur and len(cur) + len(sen) > limit:
+                    out.append(cur.strip()); cur = sen
+                else:
+                    cur += sen
+            if cur.strip():
+                out.append(cur.strip())
+        return out
+
+    units = []
+    for seg in segs:
+        units.extend(split_oversized(seg))
+    chunks = []
+    cur = ""
+    for unit in units:
+        unit = (unit or "").strip()
+        if not unit:
+            continue
+        if cur and len(cur) + 2 + len(unit) > limit:
+            chunks.append(cur)
+            cur = unit
+        else:
+            cur = (cur + "\n\n" + unit) if cur else unit
+    if cur:
+        chunks.append(cur)
+    return chunks or [text]
+
+
+def normalize_paste_chunked(text, mode, title_hint, cfg, meta=None):
+    """AI 自动整理（长文版）：把原文分块交给 normalize_paste_with_fallback，再把结果合并。"""
+    chunks = _split_normalize_chunks(text, PASTE_NORM_CHUNK_CHARS)
+    if len(chunks) <= 1:
+        return normalize_paste_with_fallback(text, mode, title_hint, cfg, meta)
+
+    total_attempts = []
+    agg = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+           "cache_hit_tokens": 0, "cache_miss_tokens": 0, "cost_cny": 0.0,
+           "latency_ms": 0}
+    cards = []
+    seen_q = {}
+    texts = []
+    first = None
+    for idx, ch in enumerate(chunks):
+        m = dict(meta or {})
+        m["part"] = idx + 1
+        m["parts"] = len(chunks)
+        try:
+            n = normalize_paste_with_fallback(ch, mode, title_hint if idx == 0 else "", cfg, m)
+        except LLMAttemptError as e:
+            e.attempts = total_attempts + list(getattr(e, "attempts", []) or [])
+            raise
+        total_attempts.extend(n.get("attempts") or [])
+        if first is None:
+            first = n
+        u = n.get("usage") or {}
+        for k in ("input_tokens", "output_tokens", "total_tokens", "cache_hit_tokens",
+                  "cache_miss_tokens", "latency_ms"):
+            try:
+                agg[k] += int(u.get(k) or 0)
+            except Exception:
+                pass
+        try:
+            agg["cost_cny"] += float(u.get("cost_cny") or 0)
+        except Exception:
+            pass
+        if mode == "cards":
+            for c in n.get("cards") or []:
+                q = c.get("q") or ""
+                if q and q not in seen_q:
+                    seen_q[q] = 1
+                    cards.append({"q": q, "a": c.get("a") or ""})
+        else:
+            t = (n.get("text") or "").strip()
+            if idx > 0:
+                t = re.sub(r"^\s*标题\s*[：:][^\n]*\n+", "", t, count=1).strip()
+            if t:
+                texts.append(t)
+    if mode == "cards":
+        merged_text = "\n\n".join("问题：%s\n答案：%s" % (c["q"], c["a"]) for c in cards)
+        merged = {"title": (first or {}).get("title") or "", "text": merged_text, "cards": cards}
+    else:
+        merged = {"title": (first or {}).get("title") or "", "text": "\n\n".join(texts).strip()}
+    if not title_hint and len(chunks) > 1 and merged.get("title"):
+        t = re.sub(r"[\s·:：-]*\d+\s*[-–—~～至]\s*\d+\s*$", "", merged["title"]).strip()
+        t = re.sub(r"[\s·（(]*(?:上|下)半?(?:部|分)?[）)]*\s*$", "", t).strip()
+        if t:
+            merged["title"] = t
+    hit = agg["cache_hit_tokens"]
+    den = hit + agg["cache_miss_tokens"]
+    agg["cache_hit_rate"] = round(hit / den, 4) if den else 0.0
+    agg["cost_cny"] = round(agg["cost_cny"], 6)
+    merged.update({
+        "provider": (first or {}).get("provider"),
+        "provider_label": (first or {}).get("provider_label"),
+        "model": (first or {}).get("model"),
+        "model_label": (first or {}).get("model_label"),
+        "fallback_used": any(bool(n.get("fallback_used")) for n in [first] if n) or any(
+            (not a.get("ok")) and (not a.get("skipped")) for a in total_attempts),
+        "attempts": total_attempts,
+        "usage": agg,
+    })
+    return merged
 
 
 def _normalize_cost_from_attempts(attempts):
@@ -1352,7 +1490,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(text, str) or not text.strip():
             return self._reply_json(400, {"ok": False, "error": "先粘贴一段文字。"})
         if len(text) > PASTE_MAX_CHARS:
-            return self._reply_json(400, {"ok": False, "error": "文字太长了（上限约 2 万字），请分两段粘贴。"})
+            return self._reply_json(400, {"ok": False, "error": "文字太长了（上限约 20 万字、约 12 万 token），请分两段粘贴。"})
         voice = str(body.get("voice") or "auto").strip()
         if voice not in PASTE_VOICES:
             voice = "auto"
@@ -1391,7 +1529,7 @@ class Handler(SimpleHTTPRequestHandler):
         if normalize:
             cfg = load_llm_config()
             try:
-                norm = normalize_paste_with_fallback(
+                norm = normalize_paste_chunked(
                     text, mode, title, cfg,
                     {"book": collection + "/" + slug, "chapter": 1},
                 )
@@ -1437,7 +1575,7 @@ class Handler(SimpleHTTPRequestHandler):
             proc = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=PASTE_TIMEOUT)
         except subprocess.TimeoutExpired:
-            return paste_fail(504, "合成超时了（超过 15 分钟），请把文字拆短一点再试。")
+            return paste_fail(504, "合成超时了（超过 60 分钟），请把文字拆短一点再试。")
         except Exception as e:
             return paste_fail(500, "启动合成进程失败：%s" % e)
 

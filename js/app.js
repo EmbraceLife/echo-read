@@ -880,7 +880,7 @@
     const what = eng === 'qwen' ? '正在用 Qwen 3.1 TTS Flash 合成…'
       : (eng === 'auto' ? '正在用 Edge TTS 合成（失败会自动切 Qwen）…' : '正在用 Edge TTS 合成…');
     const lead = pasteNormalizeOn() ? 'AI 正在整理格式 → ' : '';
-    el.pasteStatus.textContent = lead + what + ' 已用 ' + sec + ' 秒（需要联网，请稍等）';
+    el.pasteStatus.textContent = lead + what + ' 已用 ' + sec + ' 秒（长文会自动分批合成并拼成一章，需要联网，请稍等）';
   }
 
   function endPasteBusy() {
@@ -905,7 +905,7 @@
       try { el.pasteText.focus(); } catch (e) {}
       return;
     }
-    if (text.length > 30000) { toast('文字太长了（上限约 2 万字），请分两段粘贴', 3200); return; }
+    if (text.length > 200000) { toast('文字太长了（上限约 20 万字、约 12 万 token），请分两段粘贴', 3200); return; }
     pasteBusy = true;
     pasteT0 = Date.now();
     el.pasteGo.disabled = true; el.pasteClose.disabled = true; el.pasteCancel.disabled = true;
