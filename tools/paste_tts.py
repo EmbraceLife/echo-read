@@ -207,23 +207,72 @@ def _clean_words(words: list) -> list:
     return out
 
 
-def build_sentences_from_words(words: list, original_text: str) -> list:
-    """把 Qwen 的字级时间戳聚合成句级时间轴。
+def _map_chunks_to_chars(text: str, chunks: list) -> list:
+    """把按比例给出的时间块落到原句的字符区间上。
 
-    Qwen 的 sentence 事件按约 120 字切块，不等于句号级句子。这里优先利用
-    words 文本顺序与原文忽略空白后的精确对应关系，把每个原文句子映射到
-    对应字的时间戳；如果 TTS 做了数字/符号归一化导致文本长度不同，就按
-    字符位置等比例映射，保证时间轴仍然连续、覆盖全文。
+    返回的每个词条是 {"start", "end", "c0", "c1"}，c0/c1 是原句 text 的
+    字符串下标（左闭右开）。所有非空白字符都会被连续覆盖，空格不单独做词；
+    这样前端可以直接按 c0..c1 把原句切开，不需要依赖 TTS 的归一化文本。
+    """
+    positions = [i for i, ch in enumerate(text) if not ch.isspace()]
+    m = len(positions)
+    if not m or not chunks:
+        return []
+    out = []
+    last_end = 0
+    for ch in chunks:
+        f1 = max(0.0, min(1.0, float(ch.get("f1", 0.0))))
+        i0 = last_end
+        i1 = int(round(f1 * m))
+        if i1 <= i0:
+            i1 = i0 + 1
+        if i1 > m:
+            i1 = m
+        if i0 >= m:
+            if out:
+                out[-1]["end"] = round(max(out[-1]["end"], ch["end"]), 3)
+            continue
+        c0 = positions[i0]
+        c1 = positions[i1 - 1] + 1
+        st = round(float(ch["start"]), 3)
+        en = round(float(ch["end"]), 3)
+        if en <= st:
+            en = round(st + 0.02, 3)
+        if out and out[-1]["c1"] > c0:
+            c0 = out[-1]["c1"]
+            if c1 <= c0:
+                out[-1]["end"] = max(out[-1]["end"], en)
+                continue
+        out.append({"start": st, "end": en, "c0": c0, "c1": c1})
+        last_end = i1
+    if out and last_end < m:
+        out[-1]["c1"] = positions[-1] + 1
+    return out
+
+
+def build_sentences_from_words(words: list, original_text: str) -> list:
+    """把 Qwen 的字级时间戳同时整理成句级时间轴和句内词级时间轴。
+
+    Qwen 的 sentence 事件按约 120 字切块，不等于句号级句子；而且 words 会把
+    句末标点和下一句首字合并成一个词（如 “。短”）。这里：
+    1. 按原文句子切出每个句子；
+    2. 把每个 Qwen 词条按字符位置分到所属句子；跨句的词条按字符比例拆开
+       （句号的时间归上一句，下一句首字从后半段时间开始）；
+    3. 把句内词条映射成原句字符区间 c0/c1，供前端做词级高亮；
+    4. 句子开始时间取第一个词的时间，结束时间取最后一个词的时间；随后
+       normalize_sentences() 仍会把相邻句首尾接起来，供跳转和循环使用。
     """
     entries = _clean_words(words)
     if not entries:
         return []
     orig = split_sentences(original_text)
     if not orig:
-        # 原文极端情况下没有切出句子：直接用字流文本兜底
         wtext = "".join(e["text"] for e in entries)
         return [{"text": wtext, "start": round(entries[0]["start"], 3),
-                 "end": round(entries[-1]["end"], 3)}]
+                 "end": round(entries[-1]["end"], 3),
+                 "words": [{"start": round(entries[0]["start"], 3),
+                            "end": round(entries[-1]["end"], 3),
+                            "c0": 0, "c1": len(wtext)}]}]
 
     word_norm = "".join(e["text"] for e in entries)
     word_norm = re.sub(r"\s+", "", word_norm)
@@ -238,6 +287,8 @@ def build_sentences_from_words(words: list, original_text: str) -> list:
             ranges.append((pos, pos + s["norm_len"]))
             pos += s["norm_len"]
     else:
+        # TTS 做了数字/符号归一化（例如 3.14 → 三点一四）导致长度不同时，
+        # 按累计字符比例分配句子区间；句内再按比例映射到原文字符。
         bounds = [0]
         cum = 0
         for s in orig:
@@ -250,23 +301,54 @@ def build_sentences_from_words(words: list, original_text: str) -> list:
         ranges = [(bounds[i], bounds[i + 1]) for i in range(len(orig))]
 
     out = []
+    ei = 0
+    n_entries = len(entries)
     for s, (a, b) in zip(orig, ranges):
-        members = []
-        for i, e in enumerate(entries):
-            # 用字的最后一个字符所在位置决定归属；跨句边界的“。短”归下一句
-            last = e["we"] - 1
-            if a <= last < b:
-                members.append(i)
-        if not members:
-            mid = (a + b) / 2.0
-            best = min(range(len(entries)),
-                       key=lambda k: abs((entries[k]["ws"] + entries[k]["we"]) / 2.0 - mid))
-            members = [best]
-        st = entries[members[0]]["start"]
-        en = entries[members[-1]]["end"]
-        out.append({"text": s["text"], "start": round(st, 3), "end": round(en, 3)})
-    return out
+        while ei < n_entries and entries[ei]["we"] <= a:
+            ei += 1
+        chunks = []
+        denom = b - a
+        k = ei
+        while denom > 0 and k < n_entries and entries[k]["ws"] < b:
+            e = entries[k]
+            lo = max(e["ws"], a)
+            hi = min(e["we"], b)
+            if hi > lo:
+                span_len = e["we"] - e["ws"]
+                dur = max(e["end"] - e["start"], 0.01)
+                t0 = e["start"] + dur * (lo - e["ws"]) / span_len
+                t1 = e["start"] + dur * (hi - e["ws"]) / span_len
+                if t1 <= t0:
+                    t1 = t0 + 0.01
+                chunks.append({
+                    "f0": (lo - a) / denom,
+                    "f1": (hi - a) / denom,
+                    "start": t0,
+                    "end": t1,
+                })
+            k += 1
+        wout = _map_chunks_to_chars(s["text"], chunks)
+        st = wout[0]["start"] if wout else None
+        en = wout[-1]["end"] if wout else None
+        out.append({"text": s["text"], "start": st, "end": en, "words": wout})
 
+    # 极端情况下某个句子没有分到词（比如空白句/极短句）：用邻居时间兜底，
+    # 至少保证这一句仍有一个覆盖整句的词条，不会在朗读时消失。
+    prev_end = 0.0
+    for i, seg in enumerate(out):
+        if seg["start"] is None or not seg["words"]:
+            st = round(max(prev_end, 0.0), 3)
+            nxt = None
+            for later in out[i + 1:]:
+                if later["start"] is not None:
+                    nxt = later["start"]
+                    break
+            en = round(nxt, 3) if (nxt is not None and nxt > st + 0.05) else round(st + 0.2, 3)
+            seg["start"] = st
+            seg["end"] = en
+            seg["words"] = [{"start": st, "end": en, "c0": 0, "c1": len(seg["text"])}]
+        prev_end = seg["end"]
+    return out
 
 def pick_voice(text: str, voice: str) -> str:
     """voice=auto 时按文字里汉字多不多选中文/英文默认音色。"""
@@ -654,7 +736,7 @@ def main():
         is_qwen = used_engine == "qwen"
         engine_label = QWEN_MODEL_LABEL if is_qwen else "Edge TTS"
         if is_qwen:
-            source = "Qwen 3.1 TTS Flash · 粘贴生成（字级时间戳聚合）"
+            source = "Qwen 3.1 TTS Flash · 粘贴生成（词级时间戳同步）"
             model = QWEN_MODEL
         else:
             source = "Edge TTS · 粘贴生成（SentenceBoundary 时间戳）"
@@ -673,7 +755,10 @@ def main():
                 "tts_model": model,
             },
             "segments": [
-                {"id": i, "start": s["start"], "end": s["end"], "text": s["text"], "src": [i]}
+                dict(
+                    {"id": i, "start": s["start"], "end": s["end"], "text": s["text"], "src": [i]},
+                    **({"words": s["words"]} if s.get("words") else {}),
+                )
                 for i, s in enumerate(sents)
             ],
         }

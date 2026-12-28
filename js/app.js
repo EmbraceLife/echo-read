@@ -48,6 +48,7 @@
     setWin: document.getElementById('setWin'),
     setFont: document.getElementById('setFont'),
     setDark: document.getElementById('setDark'),
+    setWordHi: document.getElementById('setWordHi'),
     rateInputs: document.getElementById('rateInputs'),
     exportBtn: document.getElementById('exportBtn'),
     importBtn: document.getElementById('importBtn'),
@@ -143,6 +144,9 @@
     ch: null,             // 当前章数据
     chapIndex: null,      // 匹配结果
     hi: 0,                // 当前句
+    wi: -1,               // 当前词（章节内全局词序号，-1 = 没有词级时间）
+    words: [],            // 当前章所有词级时间轴 [{start,end,si}]
+    wordHi: true,         // 是否显示词级高亮（只对有 words 的章节生效）
     ws: null,             // 窗口起点
     playing: false,
     rate: 0.9,
@@ -256,6 +260,10 @@
 
   function loadCorrections(cb) {
     const corrPath = (S.index && S.index.corrections) || ('data/' + S.book + '/corrections.json');
+    // 换书/换草稿时先清掉上一本的校正表，避免把上一本的替换规则套到这一篇上。
+    CORR.ready = false;
+    CORR.items = [];
+    CORR.byCh = Object.create(null);
     fetch(corrPath, { cache: 'no-cache' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (doc) {
@@ -452,6 +460,7 @@
     el.setEach.value = S.each;
     S.hl = clamp(Math.round(Number(st.hl) || 0), 0, HL_COLORS.length - 1);
     S.hlCycle = !!st.hlCycle;
+    S.wordHi = st.wordHi !== false;
     S.marks.base = normMark(st.markBase);
     S.marks.front = normMark(st.markFront);
     syncHL();
@@ -466,6 +475,7 @@
     el.setWin.value = String(S.win);
     el.setFont.value = String(S.font);
     el.setDark.checked = !!st.dark;
+    if (el.setWordHi) el.setWordHi.checked = S.wordHi;
     audio.playbackRate = S.rate;
 
     // 公开镜像（GitHub Pages）没有本地 /api/paste，粘贴生成按钮只在本地服务里出现
@@ -1131,6 +1141,7 @@
         S.focus = null;
         updateFocusBar();
         S.touched = false; S.pending = null;
+        prepareWords(doc);
         rebuildIndex();
         if (window.HPQa) window.HPQa.onChapter(n);   // 右侧问答清单跟着换到这一章
 
@@ -1185,6 +1196,66 @@
   /* ==================== 匹配索引 ==================== */
   function rebuildIndex() {
     S.chapIndex = HPText.buildChapter(S.ch.segments, HPStore.entryMap(), HPStore.maxPhraseLen());
+  }
+
+  /* ==================== 词级时间轴 ====================
+     只对带 words 的章节（Qwen 3.1 TTS Flash）启用；Edge 章节 S.words 为空，
+     继续沿用原来的句子级 idxAt()。词级章节里，当前句 = 当前词所属的句子，
+     所以不会再因为某句 start 偏早而提前跳句。 */
+  function prepareWords(doc) {
+    S.words = [];
+    S.wi = -1;
+    const segs = (doc && doc.segments) || [];
+    const flat = [];
+    let complete = segs.length > 0;
+    segs.forEach(function (seg, si) {
+      if (!Array.isArray(seg.words) || !seg.words.length) { complete = false; return; }
+      const len = String(seg.text || '').length;
+      const keep = [];
+      seg.words.forEach(function (w) {
+        if (!w) return;
+        const st = Number(w.start), en = Number(w.end);
+        const c0 = Number(w.c0), c1 = Number(w.c1);
+        if (!isFinite(st) || !isFinite(en) || !isFinite(c0) || !isFinite(c1)) return;
+        if (c0 < 0 || c1 > len || c1 <= c0) return;
+        keep.push({ start: st, end: Math.max(en, st + 0.02), c0: c0, c1: c1 });
+      });
+      if (!keep.length) { complete = false; delete seg.words; return; }
+      keep.sort(function (a, b) { return a.start - b.start || a.c0 - b.c0; });
+      seg.words = keep;
+      keep.forEach(function (w) {
+        flat.push({ start: w.start, end: w.end, si: si, ref: w });
+      });
+    });
+    if (!flat.length || !complete) {
+      // 只有“整章每一句都带词级时间戳”才启用词级模式；
+      // 半套数据（或 Edge 章节）一律退回原来的句子级高亮。
+      if (!complete) segs.forEach(function (seg) { if (seg.words) delete seg.words; });
+      S.words = [];
+      S.wi = -1;
+      return;
+    }
+    let ordered = true;
+    for (let i = 1; i < flat.length; i++) {
+      if (flat[i].start < flat[i - 1].start) { ordered = false; break; }
+    }
+    if (!ordered) flat.sort(function (a, b) { return a.start - b.start; });
+    flat.forEach(function (w, gi) {
+      w.ref._g = gi;
+      S.words.push({ start: w.start, end: w.end, si: w.si });
+    });
+  }
+
+  function wordAt(t) {
+    const ws = S.words;
+    if (!ws || !ws.length || t < ws[0].start) return -1;
+    let lo = 0, hi = ws.length - 1, ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (ws[mid].start <= t) { ans = mid; lo = mid + 1; }
+      else { hi = mid - 1; }
+    }
+    return ans;
   }
 
   /* ==================== 时间 → 句子 ==================== */
@@ -1308,12 +1379,23 @@
     const tag = markTagFor(i);
     if (tag) line.appendChild(tag);
 
+    const hasWords = !!(seg.words && seg.words.length);
+    let tpos = 0;
     seg.tokens.forEach(function (tk, k) {
       const sp = document.createElement('span');
       sp.className = HPText.looksClickable(tk.raw) ? 'tok' : 'tok nohit';
       sp.dataset.i = String(k);
       sp.dataset.k = tk.key || '';
-      sp.textContent = tk.raw;
+      if (!hasWords) {
+        sp.textContent = tk.raw;
+      } else {
+        const found = seg.text.indexOf(tk.raw, tpos);
+        const a = found >= 0 ? found : tpos;
+        const b = Math.min(seg.text.length, a + tk.raw.length);
+        tpos = b;
+        if (found >= 0) appendWordSpans(sp, seg, a, b);
+        else sp.textContent = tk.raw;
+      }
       line.appendChild(sp);
       if (k < seg.tokens.length - 1) line.appendChild(document.createTextNode(' '));
     });
@@ -1331,6 +1413,39 @@
     });
 
     return line;
+  }
+
+  /* 把一句里的原文按词级时间轴切开；外层仍是原来的 .tok，
+     词组标记、点词注释、复习台都不用改，只是在里面多了一层 .word。 */
+  function appendWordSpans(sp, seg, a, b) {
+    let pos = a;
+    const words = seg.words || [];
+    for (let k = 0; k < words.length; k++) {
+      const w = words[k];
+      if (w.c1 <= a || w.c0 >= b) continue;
+      const s0 = Math.max(a, w.c0), e0 = Math.min(b, w.c1);
+      if (e0 <= s0) continue;
+      if (s0 > pos) sp.appendChild(document.createTextNode(seg.text.slice(pos, s0)));
+      const ws = document.createElement('span');
+      ws.className = 'word';
+      ws.dataset.w = String(w._g);
+      ws.textContent = seg.text.slice(s0, e0);
+      sp.appendChild(ws);
+      pos = e0;
+    }
+    if (pos < b) sp.appendChild(document.createTextNode(seg.text.slice(pos, b)));
+  }
+
+  function paintWord() {
+    if (!el.stage) return;
+    const prev = el.stage.querySelectorAll('.word.cur');
+    for (let i = 0; i < prev.length; i++) prev[i].classList.remove('cur');
+    if (!S.wordHi || !S.words || !S.words.length || S.wi < 0 || S.wi >= S.words.length) return;
+    const w = S.words[S.wi];
+    const line = el.stage.querySelector('.line[data-i="' + w.si + '"]');
+    if (!line) return;
+    const spans = line.querySelectorAll('.word[data-w="' + S.wi + '"]');
+    for (let i = 0; i < spans.length; i++) spans[i].classList.add('cur');
   }
 
   function paintHi() {
@@ -1352,6 +1467,7 @@
       }
       line.classList.toggle('cur', cur);
     }
+    paintWord();
     syncHL();
     syncMiniMap();
     if (window.HPQa && window.HPQa.followSentence) window.HPQa.followSentence(S.hi);
@@ -1632,10 +1748,20 @@
         S.pending = null;
       }
     } else {
-      const hi = idxAt(audio.currentTime);
+      // 有词级时间轴时，当前句由「当前读到哪个词」反推：词和句永远一致，
+      // 不会再出现还在读上一句、高亮已经跳到下一句的情况。
+      let hi, wi = -1;
+      if (S.words && S.words.length) {
+        wi = wordAt(audio.currentTime);
+        hi = (wi >= 0) ? S.words[wi].si : idxAt(audio.currentTime);
+      } else {
+        hi = idxAt(audio.currentTime);
+      }
       if (hi !== S.hi) {
-        S.hi = hi; renderWindow(false);
+        S.hi = hi; S.wi = wi; renderWindow(false);
         if (S.focus && hi > S.focus.to) clearFocus({ quiet: true });   // 兜底：越过终点句就退出聚焦
+      } else if (wi !== S.wi) {
+        S.wi = wi; paintWord();
       }
     }
 
@@ -1664,6 +1790,7 @@
     // 问答聚焦里在区间内跳来跳去（← / →）：把“读到终点句就停”的边界重新套上
     if (S.focus) S.only = { from: S.focus.from, to: S.focus.to };
     S.hi = i;
+    S.wi = -1;
     S.ws = null;
 
     const seg = S.ch.segments[i];
@@ -3724,6 +3851,13 @@
       saveSet({ dark: el.setDark.checked });
       paintHi();
     });
+    if (el.setWordHi) {
+      el.setWordHi.addEventListener('change', function () {
+        S.wordHi = el.setWordHi.checked;
+        saveSet({ wordHi: S.wordHi });
+        paintWord();
+      });
+    }
 
     el.hlSel.addEventListener('change', function () {
       S.hl = clamp(Number(el.hlSel.value) || 0, 0, HL_COLORS.length - 1);

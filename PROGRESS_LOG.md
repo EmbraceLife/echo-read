@@ -436,3 +436,14 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **账单与提示**：粘贴账单新增实际 TTS 引擎：Edge 显示 `0 token · ¥0（免费）`；Qwen 显示模型、音色、总 tokens（输入/输出）、估算费用；自动兜底多一行原因。生成成功 toast 与分节完成合并 toast 都改用实际 TTS 账单；`sources.json` 草稿备注也写实际引擎（如「Qwen 3.1 TTS Flash 粘贴生成 · N 句 · M:SS」）。
 - **验证**：`py_compile serve.py`、`py_compile tools/paste_tts.py`、`node --check js/app.js` 通过；直接调用 Qwen 流式接口实测 6 个音色均返回字级时间戳；`/api/paste` 实测 `engine=qwen` 成功（2 句 / 114 tokens / ¥0.000969；4 句 / 0:06），用量账本写入成功；模拟 Edge `TimeoutError` 实测自动切 Qwen 并返回 `fallback_from:"edge"`；无头 Chrome 实测引擎/音色联动、Qwen 粘贴账单（82 tokens / ¥0.0007 / 自动分节 371 tokens）、兜底账单文案、设置里的业务空间 ID 输入与校验；测试草稿和测试用量记录均已清理。
 - **同步**：本地 README 第十七节更新；公开仓库同步 `serve.py`、`tools/paste_tts.py`、`index.html`、`css/style.css`、`js/app.js` 和本日志。
+
+---
+
+## 阶段 38 · Qwen 词级高亮：当前句铺底，正在读的词再亮一块
+
+- **问题**：Qwen 3.1 TTS Flash 返回的是字级/词级时间戳，之前聚合成句级后，跨句的合并 token（如 `。短`）整块归给下一句，下一句 `start` 取了包含上一句句号的时间，导致「音频还在读上一句，高亮已经跳到下一句」。
+- **后端 `tools/paste_tts.py`**：重写 `build_sentences_from_words()`：双指针扫描词条与原文句子区间，跨句 token 按字符比例拆开（句号时间归上一句，下一字归下一句）；新增 `_map_chunks_to_chars()` 把数字/符号归一化后的时间块按比例映射回原文字符，每句输出 `words:[{start,end,c0,c1}]`（`c0/c1` 为原句字符下标），句子 `start/end` 取首词开始/末词结束；无词句用前后邻居兜底。`segments` 保留 `words`，Edge 段不写。Qwen 来源文案改为「Qwen 3.1 TTS Flash · 粘贴生成（词级时间戳同步）」。
+- **前端 `js/app.js`**：新增 `prepareWords(doc)`，校验并把整章词条摊平成按时间排序的 `S.words`；只有整章每句都有有效 `words` 才启用词级模式，缺一句就全部退回句子级。播放时 `updateAll()` 先用 `wordAt(currentTime)` 找当前词，再由当前词反推当前句，避免提前跳句；只有当前句变化才重绘窗口，词变化只更新 `.word.cur`。`buildLine()` 在原 `.tok` 内按 `c0/c1` 嵌套 `.word[data-w]`，不破坏点词注释/词组复习/问答跳句；一屏仍 4 句。跳句时重置 `S.wi`，待跳转提前量结束后再接管词高亮。顺带修复换书/换草稿时 `loadCorrections()` 先清空上一本校正表，避免替换规则误套到草稿上。
+- **样式与设置**：`css/style.css` 新增 `.word` / `.word.cur`：当前句保持原有浅底+左竖条，当前词叠一层荧光黄圆角色块，不改字重避免抖动。`index.html` 设置面板新增「词级高亮（Qwen 字级时间戳）」开关（`#setWordHi`，默认开；localStorage `wordHi`），关掉后句子仍按词级时间轴走、不跳句，只是不显示词色块。Edge 章节和没有 `words` 的旧 Qwen 草稿自动退回句子级高亮。
+- **验证**：合成单元用例覆盖中文跨句 token `'好了。下'`、英文 `Dr. Smith...`、数字归一化 `3.14`、长混合文本全覆盖/时间单调；`normalize_sentences()` 后仍保留 `words`。真实 Qwen（5 句、10.06s、172 tokens）与 `/api/paste?engine=qwen`（6 句、16.46s、284 tokens）每句均带 `words` 且覆盖原句。无头 Chrome 真实草稿播放 15.5 秒采 89 帧：除开头 0.5 秒跳句等待期外 0 个真实不一致，4 个边界帧均滞后 <0.16s；取消/重勾 `#setWordHi` 词色块立即开/关；旧 Qwen 草稿与 Edge 草稿 `words=0`、正常句子级、0 JS 异常。测试草稿、测试用量记录、`sources.prev.json` 和临时 Chrome 已清理。
+- **文档 / 同步**：`README.md` 第十七节补「词级高亮（Qwen 草稿专属）」与限制说明；公开仓库同步 `js/app.js` 和本日志并推送。

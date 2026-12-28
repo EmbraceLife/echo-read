@@ -190,6 +190,21 @@ html[data-dark="1"] .line-acts .la.qaa{color:#5BC98A; border-color:#5BC98A; back
 .tok.w-pending{box-shadow:inset 0 -2px 0 var(--dim); border-bottom:1px dashed var(--dim);}
 .tok.in-range{background:var(--accent-soft);}
 
+/* 词级高亮：Qwen 3.1 TTS Flash 的章节里，当前句铺底色，正在读的词再亮一小块。
+   不改变字重/字号，避免词每几百毫秒换一次时整行抖动。 */
+.word{
+  border-radius:4px;
+  -webkit-box-decoration-break:clone;
+  box-decoration-break:clone;
+  transition:background-color .08s linear, color .08s linear;
+}
+.word.cur{
+  background:var(--hl, #FFD54A);
+  color:#1C1C1E;
+  padding:1px 0;
+  box-shadow:0 0 0 1px rgba(0,0,0,.08);
+}
+
 /* ---------- 底栏 ---------- */
 #bottom{
   flex:0 0 auto; display:flex; flex-wrap:wrap; align-items:center; justify-content:center;
