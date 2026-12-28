@@ -772,6 +772,16 @@ html[data-dark="1"] .usage-row-err,html[data-dark="1"] .usage-row.failed .usage-
 .cost-chip:hover{background:var(--accent-soft);}
 .paste-modes{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0 2px;}
 .paste-modes .chip.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+.paste-dest{
+  margin:6px 0 2px; padding:5px 9px; border-radius:8px; line-height:1.55;
+  background:rgba(0,0,0,.045); border-left:3px solid transparent;
+}
+.paste-dest.review{background:rgba(210,105,30,.12); border-left-color:var(--accent);}
+html[data-dark="1"] .paste-dest{background:rgba(255,255,255,.06);}
+html[data-dark="1"] .paste-dest.review{background:rgba(255,145,77,.14);}
+.empty-source{max-width:640px; margin:8vh auto 0; padding:0 18px; line-height:1.75;}
+.empty-source .empty-title{font-size:22px; font-weight:700; margin-bottom:8px;}
+.empty-source code{font-size:.92em;}
 .paste-norm{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:4px 0 0;}
 .paste-norm-check{display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; white-space:nowrap;}
 .paste-norm-check input{margin:0; accent-color:var(--accent);}

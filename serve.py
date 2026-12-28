@@ -75,6 +75,11 @@ PASTE_VOICES = PASTE_EDGE_VOICES | PASTE_QWEN_VOICES
 PASTE_ENGINES = {"auto", "edge", "qwen"}
 PASTE_MAX_CHARS = 30000          # 清洗前上限（清洗后 2 万字，防止一下贴一本书）
 PASTE_TIMEOUT = 900              # 秒；超长文本联网合成最多等 15 分钟
+# 粘贴落盘的两个收藏夹：drafts=临时草稿；review_cards=长期收集的复习卡
+PASTE_COLLECTIONS = {
+    "drafts": {"title": "我的粘贴", "noun": "草稿"},
+    "review_cards": {"title": "复习卡", "noun": "复习卡"},
+}
 QWEN_TTS_MODEL = "qwen-audio-3.1-tts-flash"
 QWEN_TTS_LABEL = "Qwen 3.1 TTS Flash"
 QWEN_TTS_PRICING = {"input": 1.5, "output": 12.0}   # 元 / 百万 token，北京地域
@@ -1363,6 +1368,9 @@ class Handler(SimpleHTTPRequestHandler):
             rate = 1.0
         rate = max(0.5, min(1.5, round(rate, 2)))
         title = str(body.get("title") or "").strip()[:80]
+        collection = str(body.get("collection") or "drafts").strip().lower()
+        if collection not in PASTE_COLLECTIONS:
+            collection = "drafts"
         normalize = body.get("normalize", False)
         if isinstance(normalize, str):
             normalize = normalize.strip().lower() not in ("", "0", "false", "no", "off")
@@ -1373,8 +1381,8 @@ class Handler(SimpleHTTPRequestHandler):
         base = time.strftime("%Y%m%d-%H%M%S")
         slug = base
         n = 2
-        while (os.path.exists(os.path.join(ROOT, "data", "drafts", slug)) or
-               os.path.exists(os.path.join(ROOT, "audio", "drafts", slug + ".mp3"))):
+        while (os.path.exists(os.path.join(ROOT, "data", collection, slug)) or
+               os.path.exists(os.path.join(ROOT, "audio", collection, slug + ".mp3"))):
             slug = "%s-%d" % (base, n)
             n += 1
 
@@ -1385,7 +1393,7 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 norm = normalize_paste_with_fallback(
                     text, mode, title, cfg,
-                    {"book": "drafts/" + slug, "chapter": 1},
+                    {"book": collection + "/" + slug, "chapter": 1},
                 )
             except LLMAttemptError as e:
                 spent = _normalize_cost_from_attempts(getattr(e, "attempts", []))
@@ -1424,7 +1432,7 @@ class Handler(SimpleHTTPRequestHandler):
             return paste_fail(500, "找不到 tools/paste_tts.py")
         cmd = [self._paste_python(), script, "--root", ROOT, "--slug", slug,
                "--title", title, "--voice", voice, "--rate", str(rate),
-               "--engine", engine, "--mode", mode]
+               "--engine", engine, "--mode", mode, "--collection", collection]
         try:
             proc = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=PASTE_TIMEOUT)
@@ -1451,11 +1459,11 @@ class Handler(SimpleHTTPRequestHandler):
             return paste_fail(500, err)
 
         book_id = res.get("book")
-        if not self._safe_book(book_id) or not book_id.startswith("drafts/"):
+        if not self._safe_book(book_id) or not book_id.startswith(collection + "/"):
             return paste_fail(500, "合成结果编号不合法")
         engine_label = res.get("model_label") or (QWEN_TTS_LABEL if res.get("engine") == "qwen" else "Edge TTS")
         try:
-            self._register_draft(book_id, res.get("title") or "粘贴朗读",
+            self._register_paste(collection, book_id, res.get("title") or "粘贴朗读",
                                  res.get("count") or 0, res.get("duration") or 0,
                                  engine_label=engine_label,
                                  mode=res.get("mode") or mode,
@@ -1465,7 +1473,7 @@ class Handler(SimpleHTTPRequestHandler):
         if norm_payload:
             res["normalize"] = norm_payload
             try:
-                npath = os.path.join(ROOT, "data", "drafts", slug, "normalized.txt")
+                npath = os.path.join(ROOT, "data", collection, slug, "normalized.txt")
                 with open(npath, "w", encoding="utf-8") as fh:
                     fh.write(norm.get("text", "") + "\n")
             except Exception as e:
@@ -1501,21 +1509,23 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:
                 res["usage_error"] = str(e)
         res["ok"] = True
-        res["source"] = "drafts"
+        res["source"] = collection
+        res["collection"] = collection
         return self._reply_json(200, res)
 
-    def _register_draft(self, book_id, title, count, duration, engine_label="Edge TTS",
+    def _register_paste(self, collection, book_id, title, count, duration, engine_label="Edge TTS",
                         mode="text", qa_count=0):
-        """把新草稿登记进 data/sources.json 的「我的粘贴」来源；最新的排最前。"""
+        """把新粘贴登记进 data/sources.json 的对应来源（我的粘贴 / 复习卡）；最新的排最前。"""
+        meta = PASTE_COLLECTIONS.get(collection) or PASTE_COLLECTIONS["drafts"]
         spath = os.path.join(ROOT, "data", "sources.json")
         with open(spath, encoding="utf-8") as f:
             doc = json.load(f)
         if not isinstance(doc, dict):
             doc = {"v": 1, "sources": []}
         srcs = doc.setdefault("sources", [])
-        src = next((x for x in srcs if x.get("id") == "drafts"), None)
+        src = next((x for x in srcs if x.get("id") == collection), None)
         if src is None:
-            src = {"id": "drafts", "title": "我的粘贴", "kind": "course", "books": []}
+            src = {"id": collection, "title": meta["title"], "kind": "course", "books": []}
             srcs.append(src)
         books = [b for b in (src.get("books") or []) if b.get("id") != book_id]
         if mode == "cards" and qa_count:
@@ -1649,12 +1659,17 @@ class Handler(SimpleHTTPRequestHandler):
         })
 
     def _handle_paste_delete(self, body):
-        """删除一条粘贴草稿：只允许删 drafts/ 下的，文件和登记一起清掉。"""
+        """删除一条粘贴记录：只允许删 drafts/ 或 review_cards/ 下的，文件和登记一起清掉。"""
         if not isinstance(body, dict):
             return self._reply_json(400, {"ok": False, "error": "bad request"})
         book = self._safe_book(body.get("book"))
-        if not book or not book.startswith("drafts/") or "/" in book[len("drafts/"):]:
-            return self._reply_json(400, {"ok": False, "error": "只能删除「我的粘贴」里的草稿"})
+        bucket = None
+        for name in PASTE_COLLECTIONS:
+            if book and book.startswith(name + "/") and "/" not in book[len(name) + 1:]:
+                bucket = name
+                break
+        if not bucket:
+            return self._reply_json(400, {"ok": False, "error": "只能删除「我的粘贴」草稿或「复习卡」里的条目"})
         slug = book.split("/", 1)[1]
 
         spath = os.path.join(ROOT, "data", "sources.json")
@@ -1663,18 +1678,19 @@ class Handler(SimpleHTTPRequestHandler):
                 doc = json.load(f)
             srcs = doc.get("sources") if isinstance(doc, dict) else None
             if isinstance(srcs, list):
-                src = next((x for x in srcs if isinstance(x, dict) and x.get("id") == "drafts"), None)
+                src = next((x for x in srcs if isinstance(x, dict) and x.get("id") == bucket), None)
                 if src:
                     kept = [b for b in (src.get("books") or []) if (b or {}).get("id") != book]
                     src["books"] = kept
-                    if not kept:
+                    # 复习卡来源即使空了也保留，页面还在原地等下次粘贴；我的粘贴空了就移除（沿用旧行为）
+                    if not kept and bucket != "review_cards":
                         doc["sources"] = [x for x in srcs if x is not src]
                 self._write_json(spath, os.path.join(ROOT, "data", "sources.prev.json"), doc)
         except Exception as e:
             return self._reply_json(500, {"ok": False, "error": "更新 sources.json 失败：%s" % e})
 
-        data_dir = os.path.join(ROOT, "data", "drafts", slug)
-        audio_path = os.path.join(ROOT, "audio", "drafts", slug + ".mp3")
+        data_dir = os.path.join(ROOT, "data", bucket, slug)
+        audio_path = os.path.join(ROOT, "audio", bucket, slug + ".mp3")
         try:
             if os.path.isdir(data_dir):
                 shutil.rmtree(data_dir)

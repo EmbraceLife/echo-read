@@ -109,6 +109,7 @@
     <button type="button" id="pasteModeCards" class="chip" aria-pressed="false">🃏 粘贴卡片（问答）</button>
     <span id="pasteModeHint" class="dim tiny"></span>
   </div>
+  <div id="pasteDest" class="paste-dest dim tiny"></div>
   <div class="paste-norm">
     <label class="paste-norm-check" for="pasteNormalize">
       <input type="checkbox" id="pasteNormalize" checked>
@@ -162,7 +163,7 @@
     <button id="pasteCancel" class="chip">取消</button>
   </div>
   <div id="pasteListWrap" class="paste-list-wrap hidden">
-    <div class="paste-list-head dim tiny">我的粘贴草稿（点「打开」继续听；不要了就删掉）</div>
+    <div id="pasteListHead" class="paste-list-head dim tiny">我的粘贴草稿（点「打开」继续听；不要了就删掉）</div>
     <div id="pasteList" class="paste-list"></div>
   </div>
 </div>

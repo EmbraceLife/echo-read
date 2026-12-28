@@ -119,6 +119,7 @@
     pasteModeText: document.getElementById('pasteModeText'),
     pasteModeCards: document.getElementById('pasteModeCards'),
     pasteModeHint: document.getElementById('pasteModeHint'),
+    pasteDest: document.getElementById('pasteDest'),
     pasteNormalize: document.getElementById('pasteNormalize'),
     pasteNormHint: document.getElementById('pasteNormHint'),
     pasteText: document.getElementById('pasteText'),
@@ -132,6 +133,7 @@
     pasteGo: document.getElementById('pasteGo'),
     pasteCancel: document.getElementById('pasteCancel'),
     pasteListWrap: document.getElementById('pasteListWrap'),
+    pasteListHead: document.getElementById('pasteListHead'),
     pasteList: document.getElementById('pasteList'),
     draftDelBtn: document.getElementById('draftDelBtn'),
     helpBtn: document.getElementById('helpBtn'),
@@ -635,8 +637,11 @@
     if (!lastPasteReceipt) { el.pasteReceipt.classList.add('hidden'); return; }
     const r = lastPasteReceipt;
     const eng = r.engine || 'edge';
+    const col = r.collection === 'review_cards' ? 'review_cards' : 'drafts';
+    const cmeta = PASTE_COLLECTIONS[col];
     const lines = [
       '🧾 最近一次生成账单',
+      '· 存放位置：' + cmeta.title + '（data/' + cmeta.folder + '/ + audio/' + cmeta.folder + '/）',
       '· 音频：' + r.count + ' 句 · 时长 ' + HPText.fmtTime(r.duration || 0) + ' · 合成用时 ' + r.elapsed + ' 秒'
     ];
     if (r.normalize) {
@@ -694,21 +699,56 @@
     renderPasteReceipt();
   }
 
-  function draftBooks() {
-    const src = (S.sources || []).find(function (x) { return x.id === 'drafts'; });
+  const PASTE_COLLECTIONS = {
+    drafts: {
+      title: '我的粘贴',
+      folder: 'drafts',
+      noun: '草稿',
+      delLabel: '🗑 删除这条草稿',
+      listHead: '我的粘贴草稿（点「打开」继续听；不要了就删掉）'
+    },
+    review_cards: {
+      title: '复习卡',
+      folder: 'review_cards',
+      noun: '复习卡',
+      delLabel: '🗑 删除这张复习卡',
+      listHead: '复习卡（长期收集；点「打开」继续听，不要了就删掉）'
+    }
+  };
+
+  /* 当前页面决定粘贴存哪儿：在「复习卡」来源（或打开其中某张复习卡）时自动存复习卡，其余存我的粘贴。 */
+  function currentPasteCollection() {
+    return S.source === 'review_cards' ? 'review_cards' : 'drafts';
+  }
+
+  function pasteBooks(collection) {
+    const id = collection || 'drafts';
+    const src = (S.sources || []).find(function (x) { return x.id === id; });
     return (src && src.books) || [];
   }
 
-  function isDraftBook(id) { return typeof id === 'string' && id.indexOf('drafts/') === 0; }
+  function bookCollection(id) {
+    if (typeof id !== 'string') return '';
+    if (id.indexOf('drafts/') === 0) return 'drafts';
+    if (id.indexOf('review_cards/') === 0) return 'review_cards';
+    return '';
+  }
 
-  /* 底栏删除按钮：只对当前打开的粘贴草稿显示；两段式确认（再点一次才删） */
+  function isDraftBook(id) { return !!bookCollection(id); }
+
+  function pasteDelLabelFor(bookId) {
+    const col = bookCollection(bookId);
+    return (PASTE_COLLECTIONS[col] || PASTE_COLLECTIONS.drafts).delLabel;
+  }
+
+  /* 底栏删除按钮：对当前打开的粘贴草稿 / 复习卡显示；两段式确认（再点一次才删） */
   function updateDraftDelBtn() {
     if (!el.draftDelBtn) return;
     const isDraft = isDraftBook(S.book);
     el.draftDelBtn.classList.toggle('hidden', !isDraft);
     el.draftDelBtn.disabled = false;
     el.draftDelBtn.dataset.armed = '';
-    el.draftDelBtn.textContent = '🗑 删除这条草稿';
+    el.draftDelBtn.textContent = pasteDelLabelFor(S.book);
   }
 
   function onDraftDelClick() {
@@ -719,7 +759,7 @@
       setTimeout(function () {
         if (el.draftDelBtn.dataset.armed !== '1') return;
         el.draftDelBtn.dataset.armed = '';
-        el.draftDelBtn.textContent = '🗑 删除这条草稿';
+        el.draftDelBtn.textContent = pasteDelLabelFor(S.book);
       }, 2800);
       return;
     }
@@ -746,9 +786,20 @@
     return !!(el.pasteNormalize && el.pasteNormalize.checked);
   }
 
+  function updatePasteDestHint() {
+    if (!el.pasteDest) return;
+    const col = currentPasteCollection();
+    const meta = PASTE_COLLECTIONS[col];
+    el.pasteDest.textContent = col === 'review_cards'
+      ? '📁 存入：复习卡 · data/review_cards/ 与 audio/review_cards/（长期收集；普通文本和问答卡都放这里，不会进 drafts）'
+      : '📁 存入：我的粘贴 · data/drafts/ 与 audio/drafts/（临时草稿）';
+    el.pasteDest.classList.toggle('review', col === 'review_cards');
+  }
+
   function updatePasteModeUI() {
     const cards = pasteMode === 'cards';
     const ai = pasteNormalizeOn();
+    updatePasteDestHint();
     if (el.pasteModeText) {
       el.pasteModeText.classList.toggle('on', !cards);
       el.pasteModeText.setAttribute('aria-pressed', cards ? 'false' : 'true');
@@ -864,6 +915,7 @@
     pasteTick();
     clearInterval(pasteTimer);
     pasteTimer = setInterval(pasteTick, 500);
+    const collection = currentPasteCollection();
     const payload = {
       text: text,
       title: el.pasteTitle.value.trim(),
@@ -871,7 +923,8 @@
       voice: el.pasteVoice.value,
       rate: parseFloat(el.pasteRate.value) || 1,
       mode: pasteMode,
-      normalize: ai
+      normalize: ai,
+      collection: collection
     };
     fetch('/api/paste', {
       method: 'POST',
@@ -900,6 +953,7 @@
         const qaCount = Number(res.qa_count) || 0;
         lastPasteReceipt = {
           book: res.book,
+          collection: res.collection === 'review_cards' ? 'review_cards' : 'drafts',
           mode: isCards ? 'cards' : 'text',
           qaCount: qaCount,
           count: res.count,
@@ -936,13 +990,15 @@
         } else {
           ttsShort = 'Edge TTS 免费（0 token · ¥0）';
         }
+        const destShort = lastPasteReceipt.collection === 'review_cards' ? '已存入复习卡' : '已存入我的粘贴';
         if (isCards) {
           toast('生成好了：' + qaCount + ' 张问答卡 · ' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
             ' · 合成 ' + elapsed + ' 秒' + (normShort ? '｜' + normShort : '') + '｜' + ttsShort +
-            '｜已生成 ' + qaCount + ' 个问答按钮并加入待复习卡片', 7200);
+            '｜已生成 ' + qaCount + ' 个问答按钮并加入待复习卡片｜' + destShort, 7200);
         } else {
           toast('生成好了：' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
-            ' · 合成 ' + elapsed + ' 秒' + (normShort ? '｜' + normShort : '') + '｜' + ttsShort + '｜后台自动分节中…', 6000);
+            ' · 合成 ' + elapsed + ' 秒' + (normShort ? '｜' + normShort : '') + '｜' + ttsShort +
+            '｜' + destShort + '｜后台自动分节中…', 6400);
         }
         return refreshSources().then(function () {
           selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
@@ -973,7 +1029,10 @@
   }
 
   function renderPasteList() {
-    const books = draftBooks();
+    const collection = currentPasteCollection();
+    const meta = PASTE_COLLECTIONS[collection];
+    const books = pasteBooks(collection);
+    if (el.pasteListHead) el.pasteListHead.textContent = meta.listHead;
     el.pasteListWrap.classList.toggle('hidden', !books.length);
     el.pasteList.innerHTML = '';
     books.forEach(function (b) {
@@ -995,7 +1054,7 @@
       open.type = 'button'; open.className = 'chip'; open.textContent = '▶ 打开';
       open.addEventListener('click', function () {
         closePaste(true);
-        selectSource('drafts', { book: b.id, chapter: 1 });
+        selectSource(collection, { book: b.id, chapter: 1 });
       });
       const del = document.createElement('button');
       del.type = 'button'; del.className = 'chip danger'; del.textContent = '删除';
@@ -1029,13 +1088,19 @@
       })
       .then(function () {
         const wasCur = (S.book === bookId);
+        const col = bookCollection(bookId) || 'drafts';
         return refreshSources().then(function () {
-          toast('这条草稿已经删除');
+          toast(col === 'review_cards' ? '这张复习卡已经删除' : '这条草稿已经删除');
           if (wasCur) {
             pause();
-            const ds = S.sources.find(function (x) { return x.id === 'drafts'; });
-            if (ds && ds.books && ds.books.length) selectSource('drafts', { book: ds.books[0].id, chapter: 1 });
-            else if (S.sources.length) selectSource(S.sources[0].id);
+            const src = S.sources.find(function (x) { return x.id === col; });
+            if (src && src.books && src.books.length) {
+              selectSource(col, { book: src.books[0].id, chapter: 1 });
+            } else if (src) {
+              selectSource(col);             // 复习卡删空后仍停在这个页面等下次粘贴
+            } else if (S.sources.length) {
+              selectSource(S.sources[0].id);
+            }
           }
           renderPasteList();
         });
@@ -1043,7 +1108,7 @@
       .catch(function (e) {
         if (btn) {
           btn.disabled = false; btn.dataset.armed = '';
-          btn.textContent = (btn === el.draftDelBtn) ? '🗑 删除这条草稿' : '删除';
+          btn.textContent = (btn === el.draftDelBtn) ? pasteDelLabelFor(bookId) : '删除';
         }
         toast((e && e.message) ? e.message : '删除失败', 3200);
       });
@@ -1146,12 +1211,49 @@
     });
   }
 
+  function showEmptySource(src) {
+    pause();
+    clearFocus({ quiet: true });
+    S.book = null; S.variant = null; S.index = null; S.ch = null; S.hi = 0;
+    el.bookSelect.innerHTML = '';
+    el.bookSelect.disabled = true;
+    el.chapterSelect.innerHTML = '';
+    el.chapterSelect.disabled = true;
+    el.chapterTitle.textContent = src.title || '';
+    if (el.draftDelBtn) el.draftDelBtn.classList.add('hidden');
+    if (el.miniMap) { el.miniMap.classList.add('hidden'); el.miniMap.innerHTML = ''; }
+    if (window.HPQa) {
+      try { if (window.HPQa.isListOpen()) window.HPQa.closeList(); } catch (e) {}
+      window.HPQa.setContext('', '');
+      window.HPQa.load(function () {});
+    }
+    if (window.HPCards) window.HPCards.setContext('');
+    HPStore.setContext('', 'data/notes.json');
+    el.stage.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'empty-source';
+    if (src.id === 'review_cards') {
+      box.innerHTML =
+        '<div class="empty-title">复习卡还是空的</div>' +
+        '<p class="dim">以后停在「复习卡」这一页（或打开其中任意一张复习卡）时，点底部「📋 粘贴生成」，新内容会自动存进复习卡专夹：<br>' +
+        '<code>data/review_cards/</code> 和 <code>audio/review_cards/</code>，不再混进 <code>drafts</code>。</p>' +
+        '<p class="dim tiny">🃏 粘贴卡片（问答）会逐张生成本章问答按钮并进入待复习卡片队列；📄 普通文本也会长期留在这里。' +
+        '在「我的粘贴」里生成的内容仍然放进 drafts，两边互不打扰。</p>';
+    } else {
+      box.innerHTML = '<div class="empty-title">这里还没有内容</div>' +
+        '<p class="dim">切换顶部来源，或点底部「📋 粘贴生成」新建一条。</p>';
+    }
+    el.stage.appendChild(box);
+    return Promise.resolve();
+  }
+
   function selectSource(id, opts) {
     const src = S.sources.find(function (x) { return x.id === id; }) || S.sources[0];
     S.source = src.id;
     el.sourceSelect.value = src.id;
     localStorage.setItem('hp-last-src', src.id);
     buildBookSelect(src);
+    if (!src.books || !src.books.length) return showEmptySource(src);
     const lastBook = localStorage.getItem('hp-last-book:' + src.id);
     const wantBook = opts && opts.book;
     const book = (wantBook && src.books.filter(function (b) { return b.id === wantBook; })[0])
@@ -1161,6 +1263,7 @@
 
   function buildBookSelect(src) {
     el.bookSelect.innerHTML = '';
+    el.bookSelect.disabled = !src.books.length;
     src.books.forEach(function (b) {
       const o = document.createElement('option');
       o.value = b.id; o.textContent = b.title;
@@ -1256,6 +1359,7 @@
 
   function buildChapterSelect() {
     el.chapterSelect.innerHTML = '';
+    el.chapterSelect.disabled = false;
     S.index.chapters.forEach(function (c) {
       const o = document.createElement('option');
       o.value = String(c.chapter);

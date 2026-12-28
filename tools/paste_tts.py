@@ -10,8 +10,10 @@
 由 serve.py 的 POST /api/paste 通过子进程调用。读 stdin 的 UTF-8 原文，成功时
 在 stdout 打一行 JSON：
 
-    {"ok": true, "book": "drafts/<slug>", "title": "...", "count": 12,
-     "duration": 83.2, "audio": "audio/drafts/<slug>.mp3", ...}
+    {"ok": true, "book": "<collection>/<slug>", "title": "...", "count": 12,
+     "duration": 83.2, "audio": "audio/<collection>/<slug>.mp3", ...}
+
+collection 由 --collection 指定：drafts（我的粘贴）或 review_cards（复习卡）。
 
 失败时也打 JSON（{"ok": false, "error": "..."}）并以非 0 退出。
 """
@@ -894,6 +896,8 @@ def main():
                     help="auto=Edge 优先失败转 Qwen；edge=只用 Edge；qwen=只用 Qwen")
     ap.add_argument("--mode", default="text", choices=("text", "cards"),
                     help="text=普通文本；cards=问答卡片（每张卡生成本章问答按钮）")
+    ap.add_argument("--collection", default="drafts", choices=("drafts", "review_cards"),
+                    help="drafts=我的粘贴；review_cards=复习卡（长期收集）")
     args = ap.parse_args()
 
     try:
@@ -994,10 +998,11 @@ def main():
 
         synth_ms = int((time.time() - t0) * 1000)
         root = os.path.abspath(args.root)
-        book_id = "drafts/" + slug
-        audio_rel = "audio/drafts/%s.mp3" % slug
-        audio_abs = os.path.join(root, "audio", "drafts", slug + ".mp3")
-        data_dir = os.path.join(root, "data", "drafts", slug)
+        collection = args.collection
+        book_id = "%s/%s" % (collection, slug)
+        audio_rel = "audio/%s/%s.mp3" % (collection, slug)
+        audio_abs = os.path.join(root, "audio", collection, slug + ".mp3")
+        data_dir = os.path.join(root, "data", collection, slug)
         write_atomic(audio_abs, audio)
 
         try:
@@ -1020,7 +1025,7 @@ def main():
             model = "edge-tts"
 
         qa_count = 0
-        qa_rel = "data/drafts/%s/qa.json" % slug
+        qa_rel = "data/%s/%s/qa.json" % (collection, slug)
         if mode == "cards":
             ranges = _map_cards_to_sentences(sents, card_blocks)
             items = []
@@ -1076,7 +1081,7 @@ def main():
                 "chapter": 1,
                 "title": title,
                 "audio": audio_rel,
-                "data": "data/drafts/%s/ch01.sentences.json" % slug,
+                "data": "data/%s/%s/ch01.sentences.json" % (collection, slug),
                 "duration": duration,
                 "count": len(sents),
             }],

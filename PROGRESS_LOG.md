@@ -467,3 +467,13 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **问答卡 → Anki 复习卡**：`js/qa.js` 新增 `cardItems()`（导出所有非 `kind:"toc"` 问答）并在数据变化后通知卡片刷新，`js/cards.js` 的 `buildPool()` 把每张问答卡加入卡池（`qa:<章号>:<条目 id>#qa`，正面 `q`，背面「回答 + 展开」，为空才退回区间原文），复用现有 FSRS 排程、每日新卡上限、revlog、朗读复习；`HPCards.refresh()` 让顶栏「待复习 N」即时更新。自动分节目录 `kind:"toc"` 仍只当目录、不进队列。
 - **前端交互**：粘贴弹窗新增 `#pasteNormalize` 勾选框与动态说明/placeholder/按钮文案（`✨ 整理并生成`、`✨ 整理并生成问答朗读`），切换模式或勾选状态即时更新；`pasteTick` 显示「AI 正在整理格式 → …」；卡片模式生成 toast/账单写「自动进入待复习卡片队列」，普通文本仍随后台自动分节生成目录。
 - **验证**：`py_compile serve.py`、`node --check js/app.js js/qa.js js/cards.js` 通过；真实百炼 Qwen3.7-Flash 直接调用验证文本/卡片两种整理；`/api/paste` 实测 AI 整理 + Edge TTS（卡片：2 卡 4 句，¥0.000143；文本：6 句，¥0.000178）并验证自动分节（3 节，Qwen3.7-Flash）。无头 Chrome 实测：默认勾选与模式说明切换；混乱 Markdown 卡片 → 账单含「格式整理」、右侧 2 个本章问答按钮、顶栏待复习 2、卡片正面为问题、翻面显示「回答 + 答案」；普通文本 → 账单含格式整理与自动分节、目录 3 条、待复习 0；取消勾选标准卡片 → 本地解析 0 token、待复习 2；费用面板显示「格式整理」用途；0 JS 异常。测试草稿、`sources.prev.json` 和临时 Chrome/脚本已清理；README 第九/十四/十七节已更新。
+
+---
+
+## 阶段 41 · 「复习卡」专用收藏夹 + 按当前页面自动选择粘贴落点
+
+- **新增长期收藏夹**：`data/sources.json` 增加来源「复习卡」（`id: review_cards`，`data/review_cards/<时间戳>/` + `audio/review_cards/<时间戳>.mp3`），与「我的粘贴」（`drafts`）并列。第一次打开即可在顶部来源里选到；没有内容时显示空页面提示，书/章下拉禁用，底部删除按钮隐藏。
+- **按当前页面自动路由**：底板「📋 粘贴生成」会看当前来源——停在「我的粘贴」时仍存 `drafts`；停在「复习卡」页面或打开其中任意一张复习卡后再点粘贴，自动存 `review_cards`，普通文本和问答卡都遵循同一规则。粘贴弹窗新增「📁 存入：…」提示（复习卡带高亮），账单首行写「存放位置：复习卡（data/review_cards/ + audio/review_cards/）」或「我的粘贴（data/drafts/ + audio/drafts/）」，生成 toast 也提示「已存入复习卡 / 已存入我的粘贴」。
+- **后端与脚本**：`tools/paste_tts.py` 新增 `--collection drafts|review_cards`，落盘路径、`book`、`index.json` 的 `data`/`qa` 全部按收藏夹生成；`POST /api/paste` 新增 `collection` 字段，校验 `review_cards/` 或 `drafts/` 前缀、按收藏夹检查时间戳冲突，`_register_draft` 泛化为 `_register_paste()` 并登记到对应来源；`POST /api/paste-delete` 支持删 `review_cards/` 下的条目，删空复习卡后保留来源与空页面（我的粘贴沿用旧行为：删空移除来源）。整理后的 `normalized.txt` 也写到对应收藏夹。
+- **前端**：底部按钮在复习卡里显示「🗑 删除这张复习卡」（草稿仍是「删除这条草稿」）；粘贴弹窗底部列表按当前收藏夹列出条目（标题/提示同步切换），打开或删除都作用在正确收藏夹；删除当前复习卡后自动切到同来源下一张，删空则留在空页面等待下次粘贴。
+- **数据与公开仓库**：本机创建 `data/review_cards/`、`audio/review_cards/`，`sync_public.sh` 自检增加这两个私人目录的排除。已用真实 API + 无头 Chrome 验证：复习卡来源/记账/刷新、弹窗提示与列表切换、「我的粘贴」仍指向 drafts、底部按钮两段确认删除、删空后的空页面；0 JS 异常；测试条目和临时文件已清理，未触碰既有草稿。
