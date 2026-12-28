@@ -15,7 +15,8 @@
    单元：S、间隔都用「天」，due/last 用毫秒时间戳。
 
    已知简化（写在这里，免得以后当 bug）：
-   - 学习步长只留一步 10 分钟（Anki 默认是 1 分钟 + 10 分钟两步）。
+   - 学习步长是 1 分钟 + 10 分钟两步（照 Anki 默认 "1m 10m"）；新卡按「记住」跳步直接毕业，
+     跟 Anki 里 Easy 的行为一致。
    - fuzz（Anki 默认给间隔加 5%~15% 随机扰动）默认关掉，便于核对数据；
      要开就把 FUZZ 改成 true。
    - 同一天内重复复习走 short-term 公式，跟参考实现一致。 */
@@ -33,7 +34,8 @@
   var DESIRED_RETENTION = 0.9;
   var MAX_IVL = 36500;
   var MIN_S = 0.001;
-  var LEARN_MIN = 10;      // 学习/重学的步长（分钟）
+  var LEARN_STEPS = [1, 10];   // 学习步长（分钟）：1 分钟 + 10 分钟两步，照 Anki 默认的 "1m 10m"
+  var LEARN_MIN = LEARN_STEPS[LEARN_STEPS.length - 1];   // 留个「最后一步」的别名，老代码还认它
   var FUZZ = false;
   var DAY = 86400000;
 
@@ -98,7 +100,7 @@
 
   /* ---------- 一张新卡出生 ---------- */
   function newCard() {
-    return { state: 'new', S: 0, D: 0, ivl: 0, due: 0, reps: 0, lapses: 0, last: 0 };
+    return { state: 'new', S: 0, D: 0, ivl: 0, due: 0, reps: 0, lapses: 0, last: 0, step: 0 };
   }
 
   /* ---------- 核心：评一次分，算出下一张什么时候见 ----------
@@ -111,6 +113,7 @@
       state: card.state || 'new', S: card.S || 0, D: card.D || 0,
       ivl: card.ivl || 0, due: card.due || 0,
       reps: card.reps || 0, lapses: card.lapses || 0, last: card.last || 0,
+      step: card.step || 0,          // 现在走到学习步的第几步（0 = 第一步 1 分钟）
     };
     now = now || Date.now();
     c.reps++;
@@ -122,24 +125,30 @@
     if (c.state === 'new' || !c.S) {
       c.S = initS(rating);
       c.D = initD(rating);
-      if (rating === 1) {
-        c.state = 'learning';
-        c.ivl = 0;
-        c.due = now + LEARN_MIN * 60000;
-      } else if (rating === 2) {
-        c.state = 'learning';                     // 学习步里按 Hard：留在这一步，15 分钟后再来
-        c.ivl = 0;
-        c.due = now + LEARN_MIN * 1.5 * 60000;
-      } else {
-        c.state = 'review';
+      c.step = 0;
+      if (rating === 4) {
+        c.state = 'review';                       // 新卡按「记住」= Easy：跳过学习步直接毕业
         c.ivl = nextInterval(c.S);
         c.due = now + fuzzDays(c.ivl) * DAY;
+      } else if (rating === 1) {
+        c.state = 'learning';                     // 忘了：回第一步（1 分钟）
+        c.ivl = 0;
+        c.due = now + LEARN_STEPS[0] * 60000;
+      } else if (rating === 2) {
+        c.state = 'learning';                     // 生疏：留在第一步，1.5 倍时长
+        c.ivl = 0;
+        c.due = now + LEARN_STEPS[0] * 1.5 * 60000;
+      } else {
+        c.state = 'learning';                     // 眼熟：进第二步（默认 10 分钟），还没毕业
+        c.step = Math.min(1, LEARN_STEPS.length - 1);
+        c.ivl = 0;
+        c.due = now + LEARN_STEPS[c.step] * 60000;
       }
       c.last = now;
       return c;
     }
 
-    /* 2) 学习 / 重学阶段：分钟级 */
+    /* 2) 学习 / 重学阶段：分钟级，一步步走完才毕业 */
     if (c.state === 'learning' || c.state === 'relearn') {
       if (elapsedDays === null || elapsedDays < 1) {
         c.S = shortTermS(c.S, rating);
@@ -149,16 +158,23 @@
                            : recallS(c.D, c.S, retrievability(c.S, elapsedDays), rating);
         c.D = nextD(c.D, rating);
       }
+      var step = c.step || 0;
       if (rating === 1) {
+        c.step = 0;                                // 忘了：退回第一步
         c.ivl = 0;
-        c.due = now + LEARN_MIN * 60000;
+        c.due = now + LEARN_STEPS[0] * 60000;
       } else if (rating === 2) {
-        c.ivl = 0;                                  // 单步学习中按 Hard：稍晚一点，仍是分钟级
-        c.due = now + LEARN_MIN * 1.5 * 60000;
-      } else {
-        c.state = 'review';
+        c.ivl = 0;                                 // 生疏：留在这一步，1.5 倍时长
+        c.due = now + LEARN_STEPS[Math.min(step, LEARN_STEPS.length - 1)] * 1.5 * 60000;
+      } else if (rating === 4 || step >= LEARN_STEPS.length - 1) {
+        c.state = 'review';                        // 走完最后一步（或直接按「记住」）→ 毕业
+        c.step = 0;
         c.ivl = nextInterval(c.S);
         c.due = now + fuzzDays(c.ivl) * DAY;
+      } else {
+        c.step = step + 1;                         // 眼熟：进下一步
+        c.ivl = 0;
+        c.due = now + LEARN_STEPS[c.step] * 60000;
       }
       c.last = now;
       return c;
@@ -175,8 +191,9 @@
 
     if (rating === 1) {
       c.state = 'relearn';
+      c.step = 0;                                  // 复习卡忘了：退回第一步重学
       c.ivl = 0;
-      c.due = now + LEARN_MIN * 60000;
+      c.due = now + LEARN_STEPS[0] * 60000;
     } else {
       c.state = 'review';
       c.ivl = nextInterval(c.S);
@@ -217,7 +234,7 @@
   G.FSRS = {
     W: W.slice(),
     DECAY: DECAY, FACTOR: FACTOR, DESIRED_RETENTION: DESIRED_RETENTION,
-    LEARN_MIN: LEARN_MIN,
+    LEARN_MIN: LEARN_MIN, LEARN_STEPS: LEARN_STEPS.slice(),
     newCard: newCard, review: review, fromLegacy: fromLegacy,
     retrievability: retrievability, nextInterval: nextInterval,
   };
