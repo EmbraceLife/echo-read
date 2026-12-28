@@ -230,13 +230,29 @@
     return c;
   }
 
+  /* 换成自己数据训练出来的参数（Anki 里那个 Optimize 按钮干的事）。
+     长度必须是 21 个有限数字；换完之后 DECAY / FACTOR 跟着重算，
+     因为"几天后到期"这条曲线就是靠这三个数解出来的，只换 W 不换它们等于没换。 */
+  function setW(arr) {
+    if (!Array.isArray(arr) || arr.length !== 21) return false;
+    for (var i = 0; i < arr.length; i++) {
+      if (typeof arr[i] !== 'number' || !isFinite(arr[i])) return false;
+    }
+    W = arr.slice();
+    DECAY = -W[20];
+    FACTOR = Math.pow(0.9, 1 / DECAY) - 1;
+    var lib = (typeof window !== 'undefined') ? window.FSRS : null;
+    if (lib) { lib.W = W.slice(); lib.DECAY = DECAY; lib.FACTOR = FACTOR; }
+    return true;
+  }
+
   var G = (typeof window !== 'undefined') ? window : globalThis;
   G.FSRS = {
     W: W.slice(),
     DECAY: DECAY, FACTOR: FACTOR, DESIRED_RETENTION: DESIRED_RETENTION,
     LEARN_MIN: LEARN_MIN, LEARN_STEPS: LEARN_STEPS.slice(),
     newCard: newCard, review: review, fromLegacy: fromLegacy,
-    retrievability: retrievability, nextInterval: nextInterval,
+    retrievability: retrievability, nextInterval: nextInterval, setW: setW,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = G.FSRS;
 })();
