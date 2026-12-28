@@ -119,6 +119,8 @@
     pasteModeText: document.getElementById('pasteModeText'),
     pasteModeCards: document.getElementById('pasteModeCards'),
     pasteModeHint: document.getElementById('pasteModeHint'),
+    pasteNormalize: document.getElementById('pasteNormalize'),
+    pasteNormHint: document.getElementById('pasteNormHint'),
     pasteText: document.getElementById('pasteText'),
     pasteTitle: document.getElementById('pasteTitle'),
     pasteEngine: document.getElementById('pasteEngine'),
@@ -637,6 +639,17 @@
       '🧾 最近一次生成账单',
       '· 音频：' + r.count + ' 句 · 时长 ' + HPText.fmtTime(r.duration || 0) + ' · 合成用时 ' + r.elapsed + ' 秒'
     ];
+    if (r.normalize) {
+      const nu = r.normalize.usage || {};
+      let nline = '· 格式整理：' + (r.normalize.model_label || r.normalize.model || 'AI');
+      if (nu.total_tokens != null) nline += ' · ' + fmtTok(nu.total_tokens) + ' tokens';
+      if (nu.input_tokens != null || nu.output_tokens != null) {
+        nline += '（输入 ' + fmtTok(nu.input_tokens) + ' / 输出 ' + fmtTok(nu.output_tokens) + '）';
+      }
+      if (nu.cost_cny != null) nline += ' · ' + fmtMoney(nu.cost_cny);
+      if (nu.latency_ms != null) nline += ' · 用时 ' + (Number(nu.latency_ms) / 1000).toFixed(1) + ' 秒';
+      lines.push(nline);
+    }
     if (eng === 'qwen') {
       const u = r.ttsUsage || {};
       let line = '· 配音 + 时间轴：' + (r.modelLabel || 'Qwen 3.1 TTS Flash') +
@@ -655,7 +668,8 @@
       lines.push('· 配音 + 时间轴：Edge TTS（' + (r.voiceLabel || voiceLabel(r.voice, 'edge')) + '）· 0 token · ¥0（免费）');
     }
     if (r.mode === 'cards') {
-      lines.push('· 问答目录：' + (Number(r.qaCount) || 0) + ' 张卡已生成本章问答按钮（本地解析 · 0 token · ¥0）');
+      lines.push('· 问答目录：' + (Number(r.qaCount) || 0) + ' 张卡已生成本章问答按钮，并自动进入待复习卡片队列' +
+        (r.normalize ? '（AI 整理 + 本地映射）' : '（本地解析 · 0 token · ¥0）'));
     } else if (!r.auto) {
       lines.push('· 自动分节：进行中…');
     } else if (r.auto.ok) {
@@ -728,8 +742,13 @@
       });
   }
 
+  function pasteNormalizeOn() {
+    return !!(el.pasteNormalize && el.pasteNormalize.checked);
+  }
+
   function updatePasteModeUI() {
     const cards = pasteMode === 'cards';
+    const ai = pasteNormalizeOn();
     if (el.pasteModeText) {
       el.pasteModeText.classList.toggle('on', !cards);
       el.pasteModeText.setAttribute('aria-pressed', cards ? 'false' : 'true');
@@ -740,20 +759,41 @@
     }
     if (el.pasteDesc) {
       el.pasteDesc.textContent = cards
-        ? '把 Anki 问答卡片的 Markdown 贴进来：每张卡的问题和答案会逐张朗读，并自动在「本章问答」里生成可点击的按钮（点一下跳到那张卡，读完自动停）。'
-        : '把豆包的回答（或任何文字）贴进来，合成 MP3 和逐句时间轴。默认先用免费的 Edge TTS，连不上微软时会自动改用 Qwen 3.1 TTS Flash；也可以手动选。Markdown 符号会自动去掉。';
+        ? (ai
+          ? '把任何格式的内容贴进来：AI 先整理成一张张标准问答卡，再逐张合成 MP3 和逐句时间轴；每张卡自动生成本章问答按钮，并进入「待复习」卡片队列。'
+          : '把 Anki 问答卡片的 Markdown 贴进来：每张卡的问题和答案会逐张朗读，并在「本章问答」里生成按钮，同时进入「待复习」卡片队列。')
+        : (ai
+          ? '把任何格式的内容贴进来：AI 先整理成适合朗读的纯文本，再合成 MP3 和逐句时间轴，最后自动生成章节目录（本章问答）。'
+          : '把已经整理好的文字贴进来，合成 MP3 和逐句时间轴；后台会自动分节生成目录。');
     }
     if (el.pasteModeHint) {
-      el.pasteModeHint.textContent = cards
-        ? '支持「问题：… / 答案：…」「Q: … / A: …」「问：… / 答：…」，也支持「## 问题 + 下一段答案」或整行加粗的问题；每张卡都必须有答案。'
-        : '生成后后台会让大模型自动分小节（按内容生成「本章问答」目录）。';
+      el.pasteModeHint.textContent = ai
+        ? ''
+        : (cards
+          ? '支持「问题：… / 答案：…」「Q: … / A: …」「问：… / 答：…」，也支持「## 问题 + 下一段答案」或整行加粗的问题；每张卡都必须有答案。'
+          : '生成后后台会让大模型自动分小节（按内容生成「本章问答」目录）。');
+    }
+    if (el.pasteNormHint) {
+      let modelLabel = '千问 3.7 Flash';
+      if (LLM_PUBLIC && LLM_PUBLIC.active && LLM_PUBLIC.active.label) modelLabel = LLM_PUBLIC.active.label;
+      el.pasteNormHint.textContent = ai
+        ? '用 ' + modelLabel + ' 把任意格式整理成标准' + (cards ? '问答卡' : '朗读稿') + '，再合成；按实际 token 计费，账单会单独列「格式整理」。'
+        : '当前按原格式直接解析，不调用整理模型；已整理好的内容可以用这个模式省钱。';
     }
     if (el.pasteText) {
-      el.pasteText.placeholder = cards
-        ? '把问答卡片 Markdown 粘贴到这里……\n示例：\n## 什么是间隔重复？\n在快要忘记时复习。\n\n## 为什么主动回忆？\n自己答一遍比再看十遍更牢。\n\n也支持：\n**问题：** ……\n**答案：** ……\n\n⌘/Ctrl + 回车 直接生成'
-        : '把要听的内容粘贴到这里……\n⌘/Ctrl + 回车 直接生成';
+      el.pasteText.placeholder = ai
+        ? (cards
+          ? '任何格式都可以直接贴：Anki 卡片、表格、Markdown、课堂笔记、聊天记录、大纲……\nAI 会自动拆成「问题 / 答案」卡片，每张都会成为可点击的问答目录和复习卡。\n\n⌘/Ctrl + 回车 直接生成'
+          : '任何格式都可以直接贴：Markdown、表格、笔记、聊天记录、代码块、已有讲稿……\nAI 会自动去掉乱七八糟的符号，整理成适合听和读的短段落。\n\n⌘/Ctrl + 回车 直接生成')
+        : (cards
+          ? '把标准问答卡片粘贴到这里……\n支持「问题：… / 答案：…」「Q: … / A: …」「问：… / 答：…」或「## 问题 + 下一段答案」。\n\n⌘/Ctrl + 回车 直接生成'
+          : '把已经整理好的文字粘贴到这里……\n⌘/Ctrl + 回车 直接生成');
     }
-    if (!pasteBusy && el.pasteGo) el.pasteGo.textContent = cards ? '▶ 生成问答朗读' : '▶ 生成并朗读';
+    if (!pasteBusy && el.pasteGo) {
+      el.pasteGo.textContent = cards
+        ? (ai ? '✨ 整理并生成问答朗读' : '▶ 生成问答朗读')
+        : (ai ? '✨ 整理并生成' : '▶ 生成并朗读');
+    }
   }
   function setPasteMode(mode) {
     pasteMode = (mode === 'cards') ? 'cards' : 'text';
@@ -770,7 +810,7 @@
     if (!/\.github\.io$/i.test(location.hostname)) {
       fetch('/api/llm-config', { cache: 'no-cache' })
         .then(function (r) { return r.json(); })
-        .then(function (j) { if (j && j.ok) { LLM_PUBLIC = j; updatePasteEngineHint(); } })
+        .then(function (j) { if (j && j.ok) { LLM_PUBLIC = j; updatePasteEngineHint(); updatePasteModeUI(); } })
         .catch(function () {});
     }
     renderPasteReceipt();
@@ -788,14 +828,15 @@
     const eng = el.pasteEngine ? el.pasteEngine.value : 'auto';
     const what = eng === 'qwen' ? '正在用 Qwen 3.1 TTS Flash 合成…'
       : (eng === 'auto' ? '正在用 Edge TTS 合成（失败会自动切 Qwen）…' : '正在用 Edge TTS 合成…');
-    el.pasteStatus.textContent = what + ' 已用 ' + sec + ' 秒（需要联网，请稍等）';
+    const lead = pasteNormalizeOn() ? 'AI 正在整理格式 → ' : '';
+    el.pasteStatus.textContent = lead + what + ' 已用 ' + sec + ' 秒（需要联网，请稍等）';
   }
 
   function endPasteBusy() {
     pasteBusy = false;
     clearInterval(pasteTimer); pasteTimer = null;
     el.pasteGo.disabled = false; el.pasteClose.disabled = false; el.pasteCancel.disabled = false;
-    el.pasteGo.textContent = pasteMode === 'cards' ? '▶ 生成问答朗读' : '▶ 生成并朗读';
+    updatePasteModeUI();
   }
 
   function showPasteMsg(msg, isErr) {
@@ -807,12 +848,17 @@
   function submitPaste() {
     if (pasteBusy) return;
     const text = el.pasteText.value;
-    if (!text.trim()) { toast(pasteMode === 'cards' ? '先粘贴问答卡片的 Markdown' : '先粘贴一段要朗读的文字'); try { el.pasteText.focus(); } catch (e) {} return; }
+    const ai = pasteNormalizeOn();
+    if (!text.trim()) {
+      toast(ai ? '先粘贴要整理的内容' : (pasteMode === 'cards' ? '先粘贴问答卡片的 Markdown' : '先粘贴一段要朗读的文字'));
+      try { el.pasteText.focus(); } catch (e) {}
+      return;
+    }
     if (text.length > 30000) { toast('文字太长了（上限约 2 万字），请分两段粘贴', 3200); return; }
     pasteBusy = true;
     pasteT0 = Date.now();
     el.pasteGo.disabled = true; el.pasteClose.disabled = true; el.pasteCancel.disabled = true;
-    el.pasteGo.textContent = '合成中…';
+    el.pasteGo.textContent = ai ? 'AI 整理并合成中…' : '合成中…';
     el.pasteStatus.classList.remove('hidden');
     el.pasteStatus.classList.remove('err');
     pasteTick();
@@ -824,7 +870,8 @@
       engine: el.pasteEngine ? el.pasteEngine.value : 'auto',
       voice: el.pasteVoice.value,
       rate: parseFloat(el.pasteRate.value) || 1,
-      mode: pasteMode
+      mode: pasteMode,
+      normalize: ai
     };
     fetch('/api/paste', {
       method: 'POST',
@@ -833,7 +880,14 @@
     })
       .then(function (r) {
         return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; })
-          .then(function (j) { if (!j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status)); return j; });
+          .then(function (j) {
+            if (!j || !j.ok) {
+              const err = new Error((j && j.error) || ('HTTP ' + r.status));
+              err.data = j || null;
+              throw err;
+            }
+            return j;
+          });
       })
       .then(function (res) {
         endPasteBusy();
@@ -841,6 +895,7 @@
         const usedEngine = res.engine === 'qwen' ? 'qwen' : 'edge';
         const modelLabel = res.model_label || (usedEngine === 'qwen' ? 'Qwen 3.1 TTS Flash' : 'Edge TTS');
         const usage = res.tts_usage || null;
+        const norm = res.normalize || null;
         const isCards = res.mode === 'cards';
         const qaCount = Number(res.qa_count) || 0;
         lastPasteReceipt = {
@@ -855,6 +910,7 @@
           voiceLabel: res.voice_label || voiceLabel(res.voice || '', usedEngine),
           ttsUsage: usage,
           costCny: usage && usage.cost_cny != null ? Number(usage.cost_cny) : 0,
+          normalize: norm,
           fallbackFrom: res.fallback_from || '',
           fallbackError: res.fallback_error || '',
           elapsed: elapsed,
@@ -867,6 +923,12 @@
         el.pasteTitle.value = '';
         closePaste(true);
         pause();
+        let normShort = '';
+        if (norm) {
+          const nu = norm.usage || {};
+          normShort = (norm.model_label || norm.model || 'AI') + ' 整理：' +
+            fmtTok(nu.total_tokens) + ' tokens · ' + fmtMoney(nu.cost_cny || 0);
+        }
         let ttsShort;
         if (usedEngine === 'qwen') {
           ttsShort = (res.fallback_from === 'edge' ? 'Edge 没连上，已自动改用 ' : '') +
@@ -876,10 +938,11 @@
         }
         if (isCards) {
           toast('生成好了：' + qaCount + ' 张问答卡 · ' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
-            ' · 合成 ' + elapsed + ' 秒｜' + ttsShort + '｜本章问答已生成 ' + qaCount + ' 个按钮', 6000);
+            ' · 合成 ' + elapsed + ' 秒' + (normShort ? '｜' + normShort : '') + '｜' + ttsShort +
+            '｜已生成 ' + qaCount + ' 个问答按钮并加入待复习卡片', 7200);
         } else {
           toast('生成好了：' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
-            ' · 合成 ' + elapsed + ' 秒｜' + ttsShort + '｜后台自动分节中…', 5200);
+            ' · 合成 ' + elapsed + ' 秒' + (normShort ? '｜' + normShort : '') + '｜' + ttsShort + '｜后台自动分节中…', 6000);
         }
         return refreshSources().then(function () {
           selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
@@ -896,10 +959,16 @@
         });
       })
       .catch(function (e) {
+        emitUsageChanged();
         endPasteBusy();
-        const msg = (e && e.message) ? e.message : '生成失败，请再试一次';
+        const data = (e && e.data) || {};
+        let msg = (e && e.message) ? e.message : '生成失败，请再试一次';
+        const cost = Number(data.normalize_failed_cost || ((data.normalize || {}).usage || {}).cost_cny || 0);
+        if (cost > 0 && msg.indexOf('格式整理') < 0) {
+          msg += '（这次格式整理已花 ' + fmtMoney(cost) + '，已记入今日费用）';
+        }
         showPasteMsg(msg, true);
-        toast(msg, 4200);
+        toast(msg, 5200);
       });
   }
 
@@ -1038,6 +1107,11 @@
           msg = '全部好了：' + rec.count + ' 句 · 时长 ' + HPText.fmtTime(rec.duration || 0) +
             ' · 全程 ' + rec.totalElapsed + ' 秒｜' + ttsShortText(rec) + '｜分节 ' +
             (j.model_label || j.model || 'AI');
+          if (rec.normalize) {
+            const nu = rec.normalize.usage || {};
+            msg += '｜格式整理 ' + (rec.normalize.model_label || rec.normalize.model || 'AI') +
+              '：' + fmtTok(nu.total_tokens) + ' tokens · ' + fmtMoney(nu.cost_cny || 0);
+          }
           if (u.total_tokens != null) {
             msg += '：' + fmtTok(u.total_tokens) + ' tokens · 缓存命中 ' +
               Math.round((Number(u.cache_hit_rate) || 0) * 100) + '% · ' + fmtMoney(u.cost_cny);
@@ -2759,7 +2833,7 @@
         details.push(fmtTok(m.total_tokens) + ' tokens');
         if (totalAll > 0) details.push('占比 ' + (Math.round(share * 10) / 10) + '%');
         if (Array.isArray(m.purposes) && m.purposes.length) {
-          const pl = { auto_sections: '自动分节', tts: '配音合成' };
+          const pl = { auto_sections: '自动分节', tts: '配音合成', normalize: '格式整理' };
           details.push(m.purposes.map(function (x) { return pl[x] || x; }).join(' / '));
         }
         row.appendChild(costNode('div', 'cost-model-detail', details.join(' · ')));
@@ -3838,6 +3912,7 @@
       el.pasteGo.addEventListener('click', submitPaste);
       if (el.pasteModeText) el.pasteModeText.addEventListener('click', function () { setPasteMode('text'); });
       if (el.pasteModeCards) el.pasteModeCards.addEventListener('click', function () { setPasteMode('cards'); });
+      if (el.pasteNormalize) el.pasteNormalize.addEventListener('change', updatePasteModeUI);
       if (el.pasteEngine) {
         el.pasteEngine.addEventListener('change', function () {
           fillPasteVoice(el.pasteEngine.value);

@@ -196,6 +196,32 @@
         }));
       }
     });
+    /* 「本章问答」里的每一张问答卡也自动进复习队列：问题 = 正面，回答 + 展开 = 背面。
+       自动分节的目录条目（kind=toc）只当目录，不算卡片。 */
+    const qas = (window.HPQa && typeof window.HPQa.cardItems === 'function') ? window.HPQa.cardItems() : [];
+    (qas || []).forEach(function (it) {
+      const q = String(it.q || it.title || '').trim();
+      if (!q) return;
+      const ch = Number(it.ch) || 1;
+      const si = Number(it.si);
+      const siEnd = (it.siEnd != null) ? Number(it.siEnd) : si;
+      const qid = 'qa:' + ch + ':' + String(it.id || '');
+      const back = [];
+      if (it.a) back.push({ h: '回答', t: it.a });
+      if (it.explain) back.push({ h: '展开', t: it.explain });
+      pool.push({
+        key: qid,
+        id: qid + '#qa',
+        kind: 'qa',
+        word: q,
+        front: q,
+        tag: '问答 · 第 ' + ch + ' 章',
+        ch: ch,
+        si: isFinite(si) ? si : -1,
+        siEnd: isFinite(siEnd) ? siEnd : si,
+        back: back,
+      });
+    });
     return pool;
   }
 
@@ -266,6 +292,14 @@
     bookId = id || '';
     ST = loadState();
     hydrate();
+    refresh();
+  }
+
+  /* 问答清单加载/编辑后调用：重算卡池与顶栏待复习数量（不用刷新页面） */
+  function refresh() {
+    if (open) return;
+    pool = buildPool();
+    syncChip();
   }
 
   /* 复习记录只读副本，给统计面板 / 导出用；列名见 REV_COLS */
@@ -273,7 +307,7 @@
     return { cols: REV_COLS.slice(), rows: (Array.isArray(ST.rev) ? ST.rev : []).slice() };
   }
 
-  window.HPCards = { todayCards: todayCards, setContext: setContext, revlog: revlog };
+  window.HPCards = { todayCards: todayCards, setContext: setContext, revlog: revlog, refresh: refresh };
 
   function counts(pool) {
     const rev = dueReview(pool).length;
@@ -389,7 +423,7 @@
     el.hint.textContent = '空格 翻面 · 1–4 打分 · Esc 退出';
     const back = el.body.querySelector('#cardBack');
     let backRows = c.back;
-    if (c.kind === 'qa') {
+    if (c.kind === 'qa' && !(Array.isArray(c.back) && c.back.length)) {
       const txt = (typeof window.__hpCardSegText === 'function')
         ? window.__hpCardSegText(c.ch, c.si, c.siEnd) : '';
       backRows = [{ h: '回答', t: txt || '（区间原文还没读到，回原文听一遍）' }];

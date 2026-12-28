@@ -173,6 +173,133 @@ AUTO_SECTIONS_SYSTEM = """你是朗读文章的目录编辑。用户会给出带
 5. 标题不超过 18 个汉字，不要加序号，不要写“第一部分”这种空话，要能概括这一节讲了什么。
 6. 不要输出 Markdown、代码围栏、解释文字，只输出 JSON。"""
 
+PASTE_NORMALIZE_TEXT_SYSTEM = """你是朗读稿编辑。用户会粘贴各种格式的原始内容（Markdown、表格、笔记、聊天记录、摘录、已有讲稿等），请整理成可以直接用于 TTS 朗读和屏幕阅读的纯文本，并只输出一个 JSON 对象。
+
+输出格式严格为：
+{"title":"不超过28字的标题","text":"整理后的完整朗读文本"}
+
+整理规则：
+1. 尽量完整保留原意、事实、数字、专有名词、命令和路径，不删减关键信息，不编造；去掉与正文无关的寒暄、元信息和“以下是整理后的文本”之类的话。
+2. text 的第一行固定写「标题：<title>」，空一行后开始正文；title 不带「标题：」前缀。
+3. 全文分成适合朗读的短段落：一个意思一段，每段 1 到 4 句，句子完整、口语顺、中文标点齐全。去掉 Markdown 标题符号、代码围栏、表格竖线、列表符号、星号、反引号、HTML 实体（如 &#32;）、转义符和「---」分隔线。
+4. 原文的表格改写成连贯的句子；项目符号改写成「第一，……」「第二，……」或自然段落；命令、代码和路径每行独立成行、原样保留，不翻译命令，不改动拼写。
+5. 保留原文的小节结构：每个小节开头用一句简短的独立标题句标明主题（如「第一问：……」「一、……」），标题句不超过 24 字、不加 Markdown 井号；小节内不要重复同一标题。
+6. 乱序、重复、口语赘词或格式混乱的内容，按逻辑整理成顺序清晰的朗读稿；不确定的内容保持原样，不要猜。
+7. 不要输出 Markdown、代码围栏、解释或前后寒暄，只输出 JSON。"""
+
+PASTE_NORMALIZE_CARDS_SYSTEM = """你是 Anki 问答卡片编辑。用户会粘贴各种格式的原始内容（问答清单、Markdown、Anki 导出、笔记、表格、讲义、聊天记录、大纲等），请整理成一张张独立、可朗读、可复习的问答卡片，并只输出一个 JSON 对象。
+
+输出格式严格为：
+{"title":"不超过28字的标题","cards":[{"q":"问题","a":"答案"}]}
+
+整理规则：
+1. 识别原文中所有独立的问题和答案对，包括 Q/A、问/答、Front/Back、Markdown 标题加正文、加粗问题、表格、笔记和讲义。原文已经是卡片就逐张保留，只清洗格式，不合并、不遗漏、不编造。
+2. 如果原文不是显式问答，按每个可考核的知识点拆成一张卡：问题要具体、单一、能在几秒内回答；答案要完整准确、适合朗读，一般一到三句；复杂答案可保留分行，但不要写成一大段。
+3. 问题不要用「请解释……」「谈谈……」这类空泛开放题；一张卡只问一件事，不要在问题里直接泄露答案。同一个知识点不要重复造多张卡。
+4. 清洗每张卡的 q 和 a：去掉 Markdown 标记、代码围栏、表格竖线、星号、反引号、转义符、HTML 实体，以及「问：」「答：」「Q:」「A:」「问题：」「答案：」等标签前缀；保留数字、专有名词、命令和必要代码。q 压成一行，a 可以多行。
+5. 每张卡必须有非空答案，不能写「略」「见原文」；答案不确定时保持原文表述，不要补猜。
+6. 卡片数量按原文的知识单元决定，宁可多拆一张卡，也不要漏掉一个知识点；但原文里同一句话不要重复拆成多张。
+7. 不要输出 Markdown、代码围栏、解释或前后寒暄，只输出 JSON。"""
+
+# 粘贴生成里的「AI 自动整理」最多允许输出的 token；实际按输入长度动态放大，避免长文被截断。
+PASTE_NORM_MAX_TOKENS = 16000
+
+
+def _clean_norm_title(raw, fallback=""):
+    t = re.sub(r"\s+", " ", str(raw or "")).strip()
+    t = re.sub(r"^#{1,6}\s+", "", t)
+    t = re.sub(r"^标题\s*[：:]\s*", "", t)
+    t = t.strip("「」\"'“” ")
+    if not t:
+        t = str(fallback or "").strip()
+    if not t:
+        return ""
+    return t[:28] + ("…" if len(t) > 28 else "")
+
+
+def _clean_norm_field(raw, is_question=False):
+    t = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    t = re.sub(r"^\s*```[^\n]*\n?", "", t)
+    t = re.sub(r"\n?```\s*$", "", t)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = t.replace("**", "").replace("__", "").replace("~~", "").replace("`", "")
+    t = t.replace("&#32;", " ").replace("&nbsp;", " ")
+    if is_question:
+        t = re.sub(r"^(?:问(?:题)?|Q(?:uestion)?|正面|Front)\s*\d*\s*[：:]\s*", "", t, flags=re.I)
+        return re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"^(?:答(?:案)?|A(?:nswer)?|背面|Back)\s*\d*\s*[：:]\s*", "", t, count=1, flags=re.I)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in t.split("\n")]
+    t = "\n".join(ln for ln in lines if ln)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
+def _normalize_paste_obj(obj, mode, title_hint=""):
+    """校验并规整整理模型的 JSON；返回 {title, text, cards?}。"""
+    if not isinstance(obj, dict):
+        raise ValueError("返回内容不是 JSON 对象")
+    if mode == "cards":
+        raw_cards = obj.get("cards")
+        if not isinstance(raw_cards, list) or not raw_cards:
+            raise ValueError("返回的 JSON 里没有 cards")
+        cards, seen = [], {}
+        for x in raw_cards:
+            if not isinstance(x, dict):
+                continue
+            q = _clean_norm_field(x.get("q", x.get("question")), is_question=True)
+            a = _clean_norm_field(x.get("a", x.get("answer")), is_question=False)
+            if not q or not a or q in seen:
+                continue
+            seen[q] = 1
+            cards.append({"q": q, "a": a})
+        if not cards:
+            raise ValueError("没有整理出有效的问答卡片")
+        title = _clean_norm_title(title_hint or obj.get("title") or cards[0]["q"])
+        text = "\n\n".join("问题：%s\n答案：%s" % (c["q"], c["a"]) for c in cards)
+        return {"title": title, "text": text, "cards": cards}
+
+    text = str(obj.get("text") or obj.get("content") or "").strip()
+    if not text:
+        raise ValueError("返回的 text 是空的")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"^\s*```(?:markdown|md|text)?\s*\n", "", text, flags=re.I)
+    text = re.sub(r"\n\s*```\s*$", "", text)
+    lines = text.split("\n")
+    first_idx = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    if first_idx is None:
+        raise ValueError("返回的 text 是空的")
+    title = _clean_norm_title(obj.get("title") or "", "")
+    hint_title = _clean_norm_title(title_hint, "") if title_hint else ""
+    if hint_title:
+        title = hint_title
+    m = re.match(r"^\s*(?:#{1,6}\s+|标题\s*[：:]\s*)(.+?)\s*$", lines[first_idx])
+    if m:
+        tline = _clean_norm_title(m.group(1), "")
+        if not title:
+            title = hint_title or tline or "未命名"
+        lines[first_idx] = "标题：" + title
+    else:
+        if not title:
+            title = hint_title or _clean_norm_title(lines[first_idx], "") or "未命名"
+        lines.insert(first_idx, "标题：" + title)
+        lines.insert(first_idx + 1, "")
+    text = "\n".join(lines).strip()
+    text = re.sub(r"(?m)^\s*#{1,6}\s+", "", text)
+    text = text.replace("**", "").replace("__", "").replace("~~", "").replace("`", "")
+    text = text.replace("&#32;", " ").replace("&nbsp;", " ")
+    text = re.sub(r"(?m)^\s*[-*+]\s+", "", text)
+    text = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return {"title": title, "text": text}
+
+
+def _normalize_messages(text, mode, title_hint):
+    system = PASTE_NORMALIZE_CARDS_SYSTEM if mode == "cards" else PASTE_NORMALIZE_TEXT_SYSTEM
+    user = ""
+    if title_hint:
+        user += "用户给的标题提示：%s\n\n" % title_hint
+    user += "请整理下面这份原始内容：\n\n" + text
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
 
 def _default_llm_config():
     return {
@@ -511,7 +638,7 @@ def _usage_by_purpose(records):
     for r in records:
         p = str(r.get("purpose") or "other")
         groups.setdefault(p, []).append(r)
-    labels = {"auto_sections": "自动分节", "tts": "配音合成"}
+    labels = {"auto_sections": "自动分节", "tts": "配音合成", "normalize": "格式整理"}
     out = {}
     for k, v in groups.items():
         tot = _usage_totals(v)
@@ -703,8 +830,10 @@ def _friendly_http_error(provider, model, code, detail):
     return "%s 调用失败（HTTP %d）：%s" % (plabel, code, (detail or "未知错误")[:180])
 
 
-def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120):
-    """调用指定服务商/模型一次；成功返回 (items, usage_rec)，失败抛 LLMAttemptError（带用量记录）。"""
+def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120,
+                    purpose="auto_sections", max_tokens=None, parser=None):
+    """调用指定服务商/模型一次；成功返回 (result, usage_rec)，失败抛 LLMAttemptError（带用量记录）。
+    默认 purpose=auto_sections、默认解析自动分节 JSON；粘贴格式整理时传入 purpose="normalize" 和 parser。"""
     key = (((cfg.get("providers") or {}).get(provider) or {}).get("api_key") or "").strip()
     if not key:
         raise LLMAttemptError("还没配置 %s Key" % _provider_label(provider), code="no_key", friendly="还没配置 %s Key，请到设置里填一下。" % _provider_label(provider))
@@ -719,7 +848,7 @@ def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120):
         "messages": messages,
         "stream": False,
         "temperature": 0.2,
-        "max_tokens": int(spec.get("max_tokens") or 2500),
+        "max_tokens": int(max_tokens or spec.get("max_tokens") or 2500),
         "response_format": {"type": "json_object"},
     }
     if provider in ("deepseek", "mimo"):
@@ -779,13 +908,13 @@ def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120):
     except _HTTPFail as f:
         latency_ms = int((time.time() - started) * 1000)
         friendly = _friendly_http_error(provider, model, f.code, f.detail)
-        rec = record_usage("auto_sections", provider, model, {}, ok=False,
+        rec = record_usage(purpose, provider, model, {}, ok=False,
                            error=friendly, latency_ms=latency_ms, meta=meta)
         raise LLMAttemptError(friendly, usage=rec, code="http_%d" % f.code, friendly=friendly)
     except Exception as e:
         latency_ms = int((time.time() - started) * 1000)
         friendly = "调用 %s 失败：%s" % (_provider_label(provider), str(e)[:160] or e.__class__.__name__)
-        rec = record_usage("auto_sections", provider, model, {}, ok=False,
+        rec = record_usage(purpose, provider, model, {}, ok=False,
                            error=friendly, latency_ms=latency_ms, meta=meta)
         raise LLMAttemptError(friendly, usage=rec, code="network", friendly=friendly)
 
@@ -795,20 +924,24 @@ def _call_one_model(provider, model, messages, n, cfg, meta, timeout=120):
         content = data["choices"][0]["message"]["content"]
     except Exception:
         friendly = "%s 返回格式异常（没有 choices）" % _provider_label(provider)
-        rec = record_usage("auto_sections", provider, model, usage_raw, ok=False,
+        rec = record_usage(purpose, provider, model, usage_raw, ok=False,
                            error=friendly, latency_ms=latency_ms, meta=meta)
         raise LLMAttemptError(friendly, usage=rec, code="bad_response", friendly=friendly)
     try:
-        obj = _extract_json_object(content)
-        items = _normalize_sections(obj, n)
+        if parser:
+            result = parser(content)
+        else:
+            obj = _extract_json_object(content)
+            result = _normalize_sections(obj, n)
     except Exception as e:
-        friendly = "%s 返回格式异常：%s" % (_model_label(provider, model), str(e)[:140])
-        rec = record_usage("auto_sections", provider, model, usage_raw, ok=False,
+        label = "整理格式失败" if purpose == "normalize" else "返回格式异常"
+        friendly = "%s %s：%s" % (_model_label(provider, model), label, str(e)[:140])
+        rec = record_usage(purpose, provider, model, usage_raw, ok=False,
                            error=friendly, latency_ms=latency_ms, meta=meta)
         raise LLMAttemptError(friendly, usage=rec, code="bad_content", friendly=friendly)
-    rec = record_usage("auto_sections", provider, model, usage_raw, ok=True,
+    rec = record_usage(purpose, provider, model, usage_raw, ok=True,
                        latency_ms=latency_ms, meta=meta)
-    return items, rec
+    return result, rec
 
 
 def _candidate_models(cfg):
@@ -878,6 +1011,93 @@ def sections_with_fallback(segments, title, cfg, meta=None):
     err = LLMAttemptError(msg, code="llm_failed", friendly=msg)
     err.attempts = attempts
     raise err
+
+
+def normalize_paste_with_fallback(text, mode, title_hint, cfg, meta=None):
+    """粘贴生成的 AI 自动整理：把任意格式整理成标准朗读文本或标准问答卡片。
+    先试主模型；失败且开了自动切换时按优先级换下一个有 Key 的模型。
+    返回 norm 字典（带 model / usage / attempts）；全失败抛 LLMAttemptError（带 attempts）。"""
+    mode = "cards" if mode == "cards" else "text"
+    messages = _normalize_messages(text, mode, title_hint)
+    max_tokens = min(PASTE_NORM_MAX_TOKENS, max(3000, int(len(text) * 1.5) + 800))
+    candidates = _candidate_models(cfg)
+    attempts = []
+    last_err = None
+    tried_keyed = False
+
+    def parse(content):
+        return _normalize_paste_obj(_extract_json_object(content), mode, title_hint)
+
+    for idx, (prov, model) in enumerate(candidates):
+        pcfg = (cfg.get("providers") or {}).get(prov) or {}
+        if not (pcfg.get("api_key") or "").strip():
+            attempts.append({
+                "provider": prov, "provider_label": _provider_label(prov), "model": model,
+                "model_label": _model_label(prov, model), "ok": False, "skipped": "no_key",
+                "error": "还没配置 %s Key" % _provider_label(prov),
+            })
+            continue
+        tried_keyed = True
+        m = dict(meta or {})
+        m["attempt"] = idx + 1
+        if attempts:
+            m["fallback_from"] = attempts[-1].get("model") or ""
+        try:
+            norm, rec = _call_one_model(prov, model, messages, 0, cfg, m,
+                                        purpose="normalize", max_tokens=max_tokens, parser=parse)
+            attempts.append({
+                "provider": prov, "provider_label": _provider_label(prov), "model": model,
+                "model_label": _model_label(prov, model), "ok": True, "usage": rec,
+            })
+            norm["provider"] = prov
+            norm["provider_label"] = _provider_label(prov)
+            norm["model"] = model
+            norm["model_label"] = _model_label(prov, model)
+            norm["fallback_used"] = len([a for a in attempts if a.get("ok")]) > 0 and any(
+                not a.get("ok") and not a.get("skipped") for a in attempts)
+            norm["attempts"] = attempts
+            norm["usage"] = {
+                "input_tokens": rec.get("prompt_tokens", 0),
+                "output_tokens": rec.get("completion_tokens", 0),
+                "total_tokens": rec.get("total_tokens", 0),
+                "cache_hit_tokens": rec.get("cache_hit_tokens", 0),
+                "cache_hit_rate": rec.get("cache_hit_rate", 0),
+                "cost_cny": rec.get("cost_cny", 0),
+                "latency_ms": rec.get("latency_ms", 0),
+            }
+            return norm
+        except LLMAttemptError as e:
+            attempts.append({
+                "provider": prov, "provider_label": _provider_label(prov), "model": model,
+                "model_label": _model_label(prov, model), "ok": False,
+                "error": e.friendly, "code": e.code, "usage": getattr(e, "usage", None),
+            })
+            last_err = e
+            if e.code == "no_key":
+                tried_keyed = False
+    if not tried_keyed:
+        msg = "还没配置任何模型的 Key。请到右上角 ⚙ 设置里填阿里云百炼 Key，或取消勾选「AI 自动整理格式」按原格式生成。"
+        raise LLMAttemptError(msg, code="no_key", friendly=msg)
+    msg = last_err.friendly if last_err else "格式整理失败"
+    if len([a for a in attempts if a.get("error")]) >= 1:
+        msg = "格式整理没有成功：" + "；".join(
+            "%s：%s" % (a.get("model_label") or a.get("model"), a.get("error") or "")
+            for a in attempts if a.get("error"))
+    err = LLMAttemptError(msg, code="llm_failed", friendly=msg)
+    err.attempts = attempts
+    raise err
+
+
+def _normalize_cost_from_attempts(attempts):
+    total = 0.0
+    for a in attempts or []:
+        u = a.get("usage") if isinstance(a, dict) else None
+        if isinstance(u, dict):
+            try:
+                total += float(u.get("cost_cny") or 0)
+            except Exception:
+                pass
+    return round(total, 6)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -1143,6 +1363,11 @@ class Handler(SimpleHTTPRequestHandler):
             rate = 1.0
         rate = max(0.5, min(1.5, round(rate, 2)))
         title = str(body.get("title") or "").strip()[:80]
+        normalize = body.get("normalize", False)
+        if isinstance(normalize, str):
+            normalize = normalize.strip().lower() not in ("", "0", "false", "no", "off")
+        else:
+            normalize = bool(normalize)
 
         # 草稿编号：时间戳；同一秒撞了就加 -2、-3……
         base = time.strftime("%Y%m%d-%H%M%S")
@@ -1153,9 +1378,50 @@ class Handler(SimpleHTTPRequestHandler):
             slug = "%s-%d" % (base, n)
             n += 1
 
+        norm = None
+        norm_payload = None
+        if normalize:
+            cfg = load_llm_config()
+            try:
+                norm = normalize_paste_with_fallback(
+                    text, mode, title, cfg,
+                    {"book": "drafts/" + slug, "chapter": 1},
+                )
+            except LLMAttemptError as e:
+                spent = _normalize_cost_from_attempts(getattr(e, "attempts", []))
+                msg = e.friendly
+                if spent > 0:
+                    msg += "（这次格式整理已产生费用：¥%.6f，已记入今日费用）" % spent
+                out = {"ok": False, "error": msg, "code": e.code}
+                if spent > 0:
+                    out["normalize_failed_cost"] = spent
+                return self._reply_json(500, out)
+
+            text = norm["text"]
+            if not title and norm.get("title"):
+                title = str(norm["title"])[:80]
+            u = norm.get("usage") or {}
+            norm_payload = {
+                "model": norm.get("model"),
+                "model_label": norm.get("model_label"),
+                "provider": norm.get("provider"),
+                "provider_label": norm.get("provider_label"),
+                "fallback_used": bool(norm.get("fallback_used")),
+                "usage": u,
+            }
+
+        def paste_fail(code, err):
+            payload = {"ok": False, "error": err}
+            if norm_payload:
+                payload["normalize"] = norm_payload
+                cost = float((norm_payload.get("usage") or {}).get("cost_cny") or 0)
+                if cost > 0:
+                    payload["error"] = "%s（格式整理已产生费用：¥%.6f，已记入今日费用）" % (err, cost)
+            return self._reply_json(code, payload)
+
         script = os.path.join(ROOT, "tools", "paste_tts.py")
         if not os.path.isfile(script):
-            return self._reply_json(500, {"ok": False, "error": "找不到 tools/paste_tts.py"})
+            return paste_fail(500, "找不到 tools/paste_tts.py")
         cmd = [self._paste_python(), script, "--root", ROOT, "--slug", slug,
                "--title", title, "--voice", voice, "--rate", str(rate),
                "--engine", engine, "--mode", mode]
@@ -1163,9 +1429,9 @@ class Handler(SimpleHTTPRequestHandler):
             proc = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=PASTE_TIMEOUT)
         except subprocess.TimeoutExpired:
-            return self._reply_json(504, {"ok": False, "error": "合成超时了（超过 15 分钟），请把文字拆短一点再试。"})
+            return paste_fail(504, "合成超时了（超过 15 分钟），请把文字拆短一点再试。")
         except Exception as e:
-            return self._reply_json(500, {"ok": False, "error": "启动合成进程失败：%s" % e})
+            return paste_fail(500, "启动合成进程失败：%s" % e)
 
         raw_out = (proc.stdout or b"").decode("utf-8", "replace").strip()
         res = None
@@ -1182,11 +1448,11 @@ class Handler(SimpleHTTPRequestHandler):
             if not err:
                 tail = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
                 err = (tail[-1] if tail else "合成程序没有返回结果（退出码 %s）" % proc.returncode)
-            return self._reply_json(500, {"ok": False, "error": err})
+            return paste_fail(500, err)
 
         book_id = res.get("book")
         if not self._safe_book(book_id) or not book_id.startswith("drafts/"):
-            return self._reply_json(500, {"ok": False, "error": "合成结果编号不合法"})
+            return paste_fail(500, "合成结果编号不合法")
         engine_label = res.get("model_label") or (QWEN_TTS_LABEL if res.get("engine") == "qwen" else "Edge TTS")
         try:
             self._register_draft(book_id, res.get("title") or "粘贴朗读",
@@ -1195,7 +1461,15 @@ class Handler(SimpleHTTPRequestHandler):
                                  mode=res.get("mode") or mode,
                                  qa_count=int(res.get("qa_count") or 0))
         except Exception as e:
-            return self._reply_json(500, {"ok": False, "error": "登记到 sources.json 失败：%s" % e})
+            return paste_fail(500, "登记到 sources.json 失败：%s" % e)
+        if norm_payload:
+            res["normalize"] = norm_payload
+            try:
+                npath = os.path.join(ROOT, "data", "drafts", slug, "normalized.txt")
+                with open(npath, "w", encoding="utf-8") as fh:
+                    fh.write(norm.get("text", "") + "\n")
+            except Exception as e:
+                res["normalize"]["save_error"] = str(e)
         if res.get("engine") == "qwen":
             u = res.get("tts_usage") if isinstance(res.get("tts_usage"), dict) else {}
             try:

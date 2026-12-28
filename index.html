@@ -109,6 +109,13 @@
     <button type="button" id="pasteModeCards" class="chip" aria-pressed="false">🃏 粘贴卡片（问答）</button>
     <span id="pasteModeHint" class="dim tiny"></span>
   </div>
+  <div class="paste-norm">
+    <label class="paste-norm-check" for="pasteNormalize">
+      <input type="checkbox" id="pasteNormalize" checked>
+      <span>✨ AI 自动整理格式</span>
+    </label>
+    <span id="pasteNormHint" class="dim tiny">先用千问 3.7 Flash 把任意格式整理成标准朗读稿或问答卡，再合成；按实际 token 计费。</span>
+  </div>
   <textarea id="pasteText" rows="7" placeholder="把要听的内容粘贴到这里……&#10;⌘/Ctrl + 回车 直接生成"></textarea>
   <div class="paste-row">
     <label class="dim tiny" for="pasteTitle">标题（可选）</label>

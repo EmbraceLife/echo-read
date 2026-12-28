@@ -160,8 +160,19 @@ window.HPQa = (function () {
   /* ---------------- 读写 ---------------- */
   function localKey() { return 'hp-qa-v1:' + bookId; }
 
+  var cardTimer = null;
+
+  function notifyCards() {
+    if (!window.HPCards || typeof window.HPCards.refresh !== 'function') return;
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(function () {
+      try { window.HPCards.refresh(); } catch (e) {}
+    }, 180);
+  }
+
   function persistLocal() {
     try { localStorage.setItem(localKey(), JSON.stringify(DOC)); } catch (e) {}
+    notifyCards();
   }
 
   function postDisk() {
@@ -204,6 +215,8 @@ window.HPQa = (function () {
   function setContext(id, path) {
     bookId = id || '';
     qaPath = path || '';
+    DOC = sanitize({});
+    activeId = null;
   }
 
   function load(done) {
@@ -252,6 +265,24 @@ window.HPQa = (function () {
 
   /* ---------------- 右侧清单 ---------------- */
   function countOf(ch) { return itemsOf(ch).length; }
+
+  /* 给卡片复习模块的原料：所有非目录问答条目（含粘贴生成的卡片和手工问答） */
+  function cardItems() {
+    var out = [];
+    Object.keys(DOC.chapters || {}).forEach(function (k) {
+      var ch = Number(k);
+      if (!isFinite(ch)) return;
+      itemsOf(ch).forEach(function (it) {
+        if (!it || it.kind === 'toc') return;
+        if (!(it.q || it.title || it.a)) return;
+        out.push({
+          ch: ch, id: it.id, si: it.si, siEnd: it.siEnd,
+          title: it.title || '', q: it.q || '', a: it.a || '', explain: it.explain || ''
+        });
+      });
+    });
+    return out;
+  }
 
   function positionList() {
     var top = $('top');
@@ -774,6 +805,7 @@ window.HPQa = (function () {
     onChapter: onChapter,
     tagsAt: tagsAt,
     countOf: countOf,
+    cardItems: cardItems,
     setHooks: setHooks,
     openEditor: openEditor,
     openNew: openNew,

@@ -772,6 +772,10 @@ html[data-dark="1"] .usage-row-err,html[data-dark="1"] .usage-row.failed .usage-
 .cost-chip:hover{background:var(--accent-soft);}
 .paste-modes{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0 2px;}
 .paste-modes .chip.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+.paste-norm{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:4px 0 0;}
+.paste-norm-check{display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; white-space:nowrap;}
+.paste-norm-check input{margin:0; accent-color:var(--accent);}
+#pasteNormHint{line-height:1.45; flex:1 1 260px;}
 #pasteModeHint{flex:1 1 220px; line-height:1.5;}
 .cost-sheet{max-height:84vh;}
 .cost-body{margin-top:10px;}
