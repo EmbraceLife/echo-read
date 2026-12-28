@@ -424,3 +424,15 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **口径说明**：MP3 和逐句时间轴由 Edge TTS 的 SentenceBoundary 直接产出，不经过转写模型、不烧 token、不收费；真正计费的是随后后台跑的自动分节模型，账单把两段分开写清楚。
 - **验证**：`node --check js/app.js`、`python3 -m py_compile serve.py` 通过；无头 Chrome 实测粘贴两句话走完整流程：音频 2 句 / 0:07 / 合成 5 秒，自动分节 Qwen3.7-Flash 379 tokens / 缓存命中 0% / ¥0.000085 / 1 秒，全程 6 秒，弹窗账单和 toast 均正确显示；测试草稿已清理。
 - **同步**：本地 README 已补「生成账单」说明；公开仓库同步 `index.html`、`css/style.css`、`js/app.js`。
+
+---
+
+## 阶段 37 · 接入 Qwen 3.1 TTS Flash：双 TTS 引擎 + Edge 失败自动兜底
+
+- **双引擎**：粘贴弹窗新增「语音引擎」三选一：`自动（Edge 优先，失败转 Qwen）`、`Edge TTS（免费）`、`Qwen 3.1 TTS Flash（百炼）`；切换引擎时音色列表同步切换。自动模式先用 Edge，遇到 `TimeoutError`、WebSocket 断开、没返回音频/时间戳等任意失败就自动切 Qwen，回执明确写「Edge TTS 失败，已改用 Qwen 3.1 TTS Flash（原因）」。
+- **Qwen 接入**：`tools/paste_tts.py` 新增 `--engine` 和 Qwen 流式 SSE 客户端（`X-DashScope-SSE: enable`、`word_timestamp_enabled: true`、`format: mp3`、24kHz）。从 `sentence-synthesis` 拼 Base64 音频，从 `sentence.words[]` 收字级 `text/begin_time/end_time`。Qwen 的 `sentence` 事件约 120 字一块，不是句号级句子；脚本按中英文句末标点/换行切原文，把每个原文句子映射到字级时间戳（数字/符号归一化导致字数不同时按字位等比例兜底），相邻句首尾相接、末句对齐 ffprobe 真实时长，写入与 Edge 完全相同的 `ch01.sentences.json` / `index.json`。
+- **音色**：新增 6 个实测支持时间戳的 Qwen 音色：龙颜（女）、叶清禾（女）、龙泽（男）、龙安朗（男）、Ava（英文女）、Brian（英文男）。自动兜底按所选 Edge 音色挑相近 Qwen 音色（晓晓→龙颜、云希→龙泽，英文同理；`auto` 按正文语言选）。
+- **配置与计费**：Qwen TTS 复用 `data/llm_config.json` 里的百炼 Key；设置面板新增可选「百炼业务空间 ID」（留空走北京通用端点，已实测可用；填了走 `{WorkspaceId}.cn-beijing.maas.aliyuncs.com`）。按北京价估算：输入 ¥1.5 / 输出 ¥12（元/百万 token），成功后记入 `data/usage/YYYY-MM-DD.jsonl`（`purpose:"tts"`、模型 `qwen-audio-3.1-tts-flash`、输入/输出/total tokens、估算费用、耗时）；设置里的用量面板能看到。
+- **账单与提示**：粘贴账单新增实际 TTS 引擎：Edge 显示 `0 token · ¥0（免费）`；Qwen 显示模型、音色、总 tokens（输入/输出）、估算费用；自动兜底多一行原因。生成成功 toast 与分节完成合并 toast 都改用实际 TTS 账单；`sources.json` 草稿备注也写实际引擎（如「Qwen 3.1 TTS Flash 粘贴生成 · N 句 · M:SS」）。
+- **验证**：`py_compile serve.py`、`py_compile tools/paste_tts.py`、`node --check js/app.js` 通过；直接调用 Qwen 流式接口实测 6 个音色均返回字级时间戳；`/api/paste` 实测 `engine=qwen` 成功（2 句 / 114 tokens / ¥0.000969；4 句 / 0:06），用量账本写入成功；模拟 Edge `TimeoutError` 实测自动切 Qwen 并返回 `fallback_from:"edge"`；无头 Chrome 实测引擎/音色联动、Qwen 粘贴账单（82 tokens / ¥0.0007 / 自动分节 371 tokens）、兜底账单文案、设置里的业务空间 ID 输入与校验；测试草稿和测试用量记录均已清理。
+- **同步**：本地 README 第十七节更新；公开仓库同步 `serve.py`、`tools/paste_tts.py`、`index.html`、`css/style.css`、`js/app.js` 和本日志。

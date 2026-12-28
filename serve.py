@@ -58,17 +58,26 @@ def lan_ip():
 CHUNK = 64 * 1024
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
-# ---------- 粘贴生成（Edge TTS → MP3 + 句级时间轴） ----------
+# ---------- 粘贴生成（Edge TTS / Qwen 3.1 TTS Flash → MP3 + 句级时间轴） ----------
 # Edge TTS 的 Python 包装在 voice_sprout 用过的 py312 环境里；EchoRead 自己的
 # 服务进程只依赖标准库，所以合成用子进程跑 tools/paste_tts.py 完成。
 PASTE_PY_DEFAULT = "/Users/Natsume/mambaforge/envs/py312/bin/python3"
-PASTE_VOICES = {
+PASTE_EDGE_VOICES = {
     "auto",
     "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural", "zh-CN-XiaoyiNeural",
     "en-US-AriaNeural", "en-US-GuyNeural", "en-US-EmmaNeural",
 }
+PASTE_QWEN_VOICES = {
+    "longyan_v3.1", "yeqinghe_v3.1", "longze_v3.1", "longanlang_v3.1",
+    "Ava_v3.1", "Brian_v3.1",
+}
+PASTE_VOICES = PASTE_EDGE_VOICES | PASTE_QWEN_VOICES
+PASTE_ENGINES = {"auto", "edge", "qwen"}
 PASTE_MAX_CHARS = 30000          # 清洗前上限（清洗后 2 万字，防止一下贴一本书）
 PASTE_TIMEOUT = 900              # 秒；超长文本联网合成最多等 15 分钟
+QWEN_TTS_MODEL = "qwen-audio-3.1-tts-flash"
+QWEN_TTS_LABEL = "Qwen 3.1 TTS Flash"
+QWEN_TTS_PRICING = {"input": 1.5, "output": 12.0}   # 元 / 百万 token，北京地域
 
 # ---------- 自动分节（多模型自动切换 + 用量/费用账本 → 本章问答目录） ----------
 # Key 只存本机 data/llm_config.json（权限 600，不进公开仓库 / 不同步）；与健康管家互不影响。
@@ -170,7 +179,7 @@ def _default_llm_config():
         "active": dict(LLM_DEFAULTS["active"]),
         "auto_fallback": True,
         "providers": {
-            name: {"api_key": "", "base_url": p["base_url"]}
+            name: {"api_key": "", "base_url": p["base_url"], "workspace_id": ""}
             for name, p in LLM_PROVIDERS.items()
         },
     }
@@ -189,6 +198,8 @@ def _provider_label(provider):
 
 
 def _model_label(provider, model):
+    if provider == "bailian" and model == QWEN_TTS_MODEL:
+        return QWEN_TTS_LABEL
     spec = _model_spec(provider, model) or {}
     return spec.get("label") or model
 
@@ -218,6 +229,7 @@ def load_llm_config():
         r = raw_prov.get(name) if isinstance(raw_prov.get(name), dict) else {}
         key = r.get("api_key") if isinstance(r.get("api_key"), str) else ""
         base = r.get("base_url") if isinstance(r.get("base_url"), str) else ""
+        ws = r.get("workspace_id") if isinstance(r.get("workspace_id"), str) else ""
         if name == "deepseek":
             if not key and legacy_ds_key:
                 key = legacy_ds_key
@@ -225,6 +237,7 @@ def load_llm_config():
                 base = raw.get("base_url")
         cfg["providers"][name]["api_key"] = (key or "").strip()
         cfg["providers"][name]["base_url"] = _normalize_base_url(base, name)
+        cfg["providers"][name]["workspace_id"] = (ws or "").strip()
 
     active = raw.get("active")
     if isinstance(active, dict) and _model_spec(active.get("provider"), active.get("model")):
@@ -304,17 +317,31 @@ def llm_public(cfg):
             "base_url": pc.get("base_url") or p["base_url"],
             "has_key": bool(key),
             "key_hint": key[-4:] if len(key) >= 4 else "",
+            "workspace_id": pc.get("workspace_id") or "",
+            "has_workspace_id": bool((pc.get("workspace_id") or "").strip()),
         }
     act = cfg.get("active") or dict(LLM_DEFAULTS["active"])
     ap = act.get("provider")
     am = act.get("model")
     active_key = (((cfg.get("providers") or {}).get(ap) or {}).get("api_key") or "").strip()
+    bailian_key = (((cfg.get("providers") or {}).get("bailian") or {}).get("api_key") or "").strip()
+    bailian_ws = (((cfg.get("providers") or {}).get("bailian") or {}).get("workspace_id") or "").strip()
     return {
         "ok": True,
         "active": {"provider": ap, "model": am, "provider_label": _provider_label(ap), "label": _model_label(ap, am)},
         "auto_fallback": bool(cfg.get("auto_fallback", True)),
         "models": models,
         "providers": providers,
+        "tts": {
+            "qwen": {
+                "label": QWEN_TTS_LABEL,
+                "model": QWEN_TTS_MODEL,
+                "has_key": bool(bailian_key),
+                "has_workspace_id": bool(bailian_ws),
+                "price_note": "输入 ¥%s / 输出 ¥%s（元/百万 token，北京地域；以控制台为准）" % (
+                    QWEN_TTS_PRICING["input"], QWEN_TTS_PRICING["output"]),
+            },
+        },
         # 兼容旧字段：指向当前主模型
         "has_key": bool(active_key),
         "key_hint": active_key[-4:] if len(active_key) >= 4 else "",
@@ -341,6 +368,9 @@ def _is_peak(kind, t=None):
 
 
 def _pricing_for(provider, model, prompt_tokens, t=None):
+    if provider == "bailian" and model == QWEN_TTS_MODEL:
+        return {"cache_hit": 0.0, "cache_miss": float(QWEN_TTS_PRICING["input"]),
+                "output": float(QWEN_TTS_PRICING["output"])}
     spec = _model_spec(provider, model) or {}
     base = None
     if spec.get("pricing_tiers"):
@@ -1036,6 +1066,9 @@ class Handler(SimpleHTTPRequestHandler):
         voice = str(body.get("voice") or "auto").strip()
         if voice not in PASTE_VOICES:
             voice = "auto"
+        engine = str(body.get("engine") or "auto").strip().lower()
+        if engine not in PASTE_ENGINES:
+            engine = "auto"
         try:
             rate = float(body.get("rate") or 1.0)
         except (TypeError, ValueError):
@@ -1056,7 +1089,8 @@ class Handler(SimpleHTTPRequestHandler):
         if not os.path.isfile(script):
             return self._reply_json(500, {"ok": False, "error": "找不到 tools/paste_tts.py"})
         cmd = [self._paste_python(), script, "--root", ROOT, "--slug", slug,
-               "--title", title, "--voice", voice, "--rate", str(rate)]
+               "--title", title, "--voice", voice, "--rate", str(rate),
+               "--engine", engine]
         try:
             proc = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=PASTE_TIMEOUT)
@@ -1085,16 +1119,48 @@ class Handler(SimpleHTTPRequestHandler):
         book_id = res.get("book")
         if not self._safe_book(book_id) or not book_id.startswith("drafts/"):
             return self._reply_json(500, {"ok": False, "error": "合成结果编号不合法"})
+        engine_label = res.get("model_label") or (QWEN_TTS_LABEL if res.get("engine") == "qwen" else "Edge TTS")
         try:
             self._register_draft(book_id, res.get("title") or "粘贴朗读",
-                                 res.get("count") or 0, res.get("duration") or 0)
+                                 res.get("count") or 0, res.get("duration") or 0,
+                                 engine_label=engine_label)
         except Exception as e:
             return self._reply_json(500, {"ok": False, "error": "登记到 sources.json 失败：%s" % e})
+        if res.get("engine") == "qwen":
+            u = res.get("tts_usage") if isinstance(res.get("tts_usage"), dict) else {}
+            try:
+                rec = record_usage(
+                    "tts", "bailian", QWEN_TTS_MODEL,
+                    usage={
+                        "prompt_tokens": u.get("input_tokens", 0),
+                        "completion_tokens": u.get("output_tokens", 0),
+                        "total_tokens": u.get("total_tokens", 0),
+                    },
+                    ok=True,
+                    latency_ms=res.get("elapsed_ms"),
+                    meta={
+                        "book": book_id,
+                        "chapter": 1,
+                        "fallback_from": "edge" if res.get("fallback_from") == "edge" else "",
+                    },
+                )
+                res["tts_usage"] = {
+                    "input_tokens": rec.get("prompt_tokens", 0),
+                    "output_tokens": rec.get("completion_tokens", 0),
+                    "total_tokens": rec.get("total_tokens", 0),
+                    "characters": int(u.get("characters") or 0),
+                    "cost_cny": rec.get("cost_cny", 0),
+                    "pricing": rec.get("pricing") or {},
+                    "latency_ms": rec.get("latency_ms"),
+                    "usage_id": rec.get("id"),
+                }
+            except Exception as e:
+                res["usage_error"] = str(e)
         res["ok"] = True
         res["source"] = "drafts"
         return self._reply_json(200, res)
 
-    def _register_draft(self, book_id, title, count, duration):
+    def _register_draft(self, book_id, title, count, duration, engine_label="Edge TTS"):
         """把新草稿登记进 data/sources.json 的「我的粘贴」来源；最新的排最前。"""
         spath = os.path.join(ROOT, "data", "sources.json")
         with open(spath, encoding="utf-8") as f:
@@ -1107,7 +1173,7 @@ class Handler(SimpleHTTPRequestHandler):
             src = {"id": "drafts", "title": "我的粘贴", "kind": "course", "books": []}
             srcs.append(src)
         books = [b for b in (src.get("books") or []) if b.get("id") != book_id]
-        note = "Edge TTS 粘贴生成 · %s 句 · %s" % (count, self._fmt_secs(duration))
+        note = "%s 粘贴生成 · %s 句 · %s" % (engine_label, count, self._fmt_secs(duration))
         entry = {
             "id": book_id,
             "title": title,
@@ -1144,6 +1210,11 @@ class Handler(SimpleHTTPRequestHandler):
                 if not (url.startswith("http://") or url.startswith("https://")):
                     return self._reply_json(400, {"ok": False, "error": "接口地址要以 http:// 或 https:// 开头"})
                 cfg["providers"][name]["base_url"] = url.rstrip("/")
+            if isinstance(patch.get("workspace_id"), str):
+                ws = patch["workspace_id"].strip()[:120]
+                if ws and not re.match(r"^[A-Za-z0-9_-]+$", ws):
+                    return self._reply_json(400, {"ok": False, "error": "业务空间 ID 只能包含字母、数字、下划线和短横线"})
+                cfg["providers"][name]["workspace_id"] = ws
 
         # 兼容旧的 DeepSeek 单模型提交方式
         if "api_key" in body and isinstance(body.get("api_key"), str) and body["api_key"].strip():

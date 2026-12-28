@@ -58,6 +58,7 @@
     setLlmFallback: document.getElementById('setLlmFallback'),
     setBailianKey: document.getElementById('setBailianKey'),
     setBailianHint: document.getElementById('setBailianHint'),
+    setBailianWorkspace: document.getElementById('setBailianWorkspace'),
     setDsKey: document.getElementById('setDsKey'),
     setDsHint: document.getElementById('setDsHint'),
     setMimoKey: document.getElementById('setMimoKey'),
@@ -108,6 +109,8 @@
     pasteClose: document.getElementById('pasteClose'),
     pasteText: document.getElementById('pasteText'),
     pasteTitle: document.getElementById('pasteTitle'),
+    pasteEngine: document.getElementById('pasteEngine'),
+    pasteEngineHint: document.getElementById('pasteEngineHint'),
     pasteVoice: document.getElementById('pasteVoice'),
     pasteRate: document.getElementById('pasteRate'),
     pasteStatus: document.getElementById('pasteStatus'),
@@ -497,12 +500,15 @@
       });
   }
 
-  /* ==================== 粘贴生成（Edge TTS → MP3 + 句级时间轴） ==================== */
+  /* ==================== 粘贴生成（Edge TTS / Qwen 3.1 TTS Flash → MP3 + 句级时间轴） ==================== */
   /* 底栏「📋 粘贴生成」：把一段文字发给本地 serve.py → tools/paste_tts.py，
-     用 Edge TTS 合成 MP3 + 句级时间轴，登记到「我的粘贴」来源后直接当普通章节播放。
-     需要联网（连微软朗读服务）；公开 GitHub Pages 上没有这个接口，按钮会隐藏。 */
+     用 Edge TTS（免费）或 Qwen 3.1 TTS Flash（阿里云百炼）合成 MP3 + 句级时间轴，
+     登记到「我的粘贴」来源后直接当普通章节播放。
+     自动模式先用 Edge；超时/连不上时自动切 Qwen，账单里会写清楚实际用的引擎和费用。
+     公开 GitHub Pages 上没有这个接口，按钮会隐藏。 */
   let pasteBusy = false, pasteT0 = 0, pasteTimer = null;
   let lastPasteReceipt = null;
+  let pasteVoiceEngine = '';
   const VOICE_LABELS = {
     'zh-CN-XiaoxiaoNeural': '晓晓 · 女声',
     'zh-CN-YunxiNeural': '云希 · 男声',
@@ -511,18 +517,117 @@
     'en-US-GuyNeural': 'Guy · 男声',
     'en-US-EmmaNeural': 'Emma · 女声'
   };
-  function voiceLabel(v) {
+  const QWEN_VOICE_LABELS = {
+    'longyan_v3.1': '龙颜 · 女声',
+    'yeqinghe_v3.1': '叶清禾 · 女声',
+    'longze_v3.1': '龙泽 · 男声',
+    'longanlang_v3.1': '龙安朗 · 男声',
+    'Ava_v3.1': 'Ava · 女声（英文）',
+    'Brian_v3.1': 'Brian · 男声（英文）'
+  };
+  const EDGE_VOICE_OPTS = [
+    { value: 'auto', label: '自动（中文=晓晓 / 英文=Aria）', group: '自动' },
+    { value: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 女声 · 温和', group: '中文' },
+    { value: 'zh-CN-YunxiNeural', label: '云希 · 男声 · 阳光', group: '中文' },
+    { value: 'zh-CN-XiaoyiNeural', label: '晓伊 · 女声 · 活泼', group: '中文' },
+    { value: 'en-US-AriaNeural', label: 'Aria · 女声 · 清晰', group: '英文' },
+    { value: 'en-US-GuyNeural', label: 'Guy · 男声 · 有力', group: '英文' },
+    { value: 'en-US-EmmaNeural', label: 'Emma · 女声 · 轻松', group: '英文' }
+  ];
+  const QWEN_VOICE_OPTS = [
+    { value: 'longyan_v3.1', label: '龙颜 · 女声', group: '中文' },
+    { value: 'yeqinghe_v3.1', label: '叶清禾 · 女声', group: '中文' },
+    { value: 'longze_v3.1', label: '龙泽 · 男声', group: '中文' },
+    { value: 'longanlang_v3.1', label: '龙安朗 · 男声', group: '中文' },
+    { value: 'Ava_v3.1', label: 'Ava · 女声（英文）', group: '英文' },
+    { value: 'Brian_v3.1', label: 'Brian · 男声（英文）', group: '英文' }
+  ];
+
+  function voiceLabel(v, engine) {
+    if (engine === 'qwen') return QWEN_VOICE_LABELS[v] || v || '自动';
     return VOICE_LABELS[v] || v || '自动';
   }
+
+  function fillPasteVoice(engine) {
+    if (!el.pasteVoice) return;
+    const want = (engine === 'qwen') ? 'qwen' : 'edge';
+    if (pasteVoiceEngine === want && el.pasteVoice.options.length) return;
+    pasteVoiceEngine = want;
+    const prev = el.pasteVoice.value;
+    const opts = want === 'qwen' ? QWEN_VOICE_OPTS : EDGE_VOICE_OPTS;
+    el.pasteVoice.innerHTML = '';
+    const groups = {}, order = [];
+    opts.forEach(function (o) {
+      if (!groups[o.group]) { groups[o.group] = []; order.push(o.group); }
+      groups[o.group].push(o);
+    });
+    order.forEach(function (g) {
+      const og = document.createElement('optgroup');
+      og.label = g;
+      groups[g].forEach(function (o) {
+        const opt = document.createElement('option');
+        opt.value = o.value; opt.textContent = o.label;
+        og.appendChild(opt);
+      });
+      el.pasteVoice.appendChild(og);
+    });
+    const hasPrev = Array.prototype.some.call(el.pasteVoice.options, function (o) { return o.value === prev; });
+    el.pasteVoice.value = hasPrev ? prev : (want === 'qwen' ? QWEN_VOICE_OPTS[0].value : EDGE_VOICE_OPTS[0].value);
+  }
+
+  function updatePasteEngineHint() {
+    if (!el.pasteEngineHint) return;
+    const eng = el.pasteEngine ? el.pasteEngine.value : 'auto';
+    let text = '';
+    if (eng === 'auto') {
+      text = '先用 Edge TTS（免费）；超时或连不上微软时自动改用 Qwen 3.1 TTS Flash（按 token 计费）。兜底时按所选 Edge 音色挑相近的 Qwen 音色（晓晓→龙颜、云希→龙泽，英文同理）。';
+    } else if (eng === 'edge') {
+      text = '只用 Edge TTS：免费、不需要 Key，但需要联网连微软朗读服务。';
+    } else {
+      text = '只用 Qwen 3.1 TTS Flash：走阿里云百炼，输入 ¥1.5 / 输出 ¥12（每百万 token，北京地域，以控制台为准）；需要先在设置里填百炼 Key。';
+    }
+    const qwen = LLM_PUBLIC && LLM_PUBLIC.tts && LLM_PUBLIC.tts.qwen;
+    if (eng !== 'edge' && qwen && !qwen.has_key) {
+      text += ' ⚠ 还没填百炼 Key，Qwen 暂时用不了。';
+    }
+    el.pasteEngineHint.textContent = text;
+  }
+
+  function ttsShortText(r) {
+    if (!r) return '';
+    if (r.engine === 'qwen') {
+      const u = r.ttsUsage || {};
+      return (r.modelLabel || 'Qwen 3.1 TTS Flash') + '：' + fmtTok(u.total_tokens) + ' tokens · ' + fmtMoney(r.costCny || 0);
+    }
+    return 'Edge TTS：0 token · ¥0';
+  }
+
   function renderPasteReceipt() {
     if (!el.pasteReceipt) return;
     if (!lastPasteReceipt) { el.pasteReceipt.classList.add('hidden'); return; }
     const r = lastPasteReceipt;
+    const eng = r.engine || 'edge';
     const lines = [
       '🧾 最近一次生成账单',
-      '· 音频：' + r.count + ' 句 · 时长 ' + HPText.fmtTime(r.duration || 0) + ' · 合成用时 ' + r.elapsed + ' 秒',
-      '· 配音 + 时间轴：Edge TTS（' + voiceLabel(r.voice) + '）· 0 token · ¥0（免费）'
+      '· 音频：' + r.count + ' 句 · 时长 ' + HPText.fmtTime(r.duration || 0) + ' · 合成用时 ' + r.elapsed + ' 秒'
     ];
+    if (eng === 'qwen') {
+      const u = r.ttsUsage || {};
+      let line = '· 配音 + 时间轴：' + (r.modelLabel || 'Qwen 3.1 TTS Flash') +
+        '（' + (r.voiceLabel || voiceLabel(r.voice, 'qwen')) + '）';
+      if (u.total_tokens != null) line += ' · ' + fmtTok(u.total_tokens) + ' tokens';
+      if (u.input_tokens != null || u.output_tokens != null) {
+        line += '（输入 ' + fmtTok(u.input_tokens) + ' / 输出 ' + fmtTok(u.output_tokens) + '）';
+      }
+      line += ' · ' + fmtMoney(r.costCny || 0);
+      lines.push(line);
+      if (r.fallbackFrom === 'edge') {
+        lines.push('· 自动兜底：Edge TTS 失败，已改用 ' + (r.modelLabel || 'Qwen 3.1 TTS Flash') +
+          (r.fallbackError ? '（' + r.fallbackError + '）' : ''));
+      }
+    } else {
+      lines.push('· 配音 + 时间轴：Edge TTS（' + (r.voiceLabel || voiceLabel(r.voice, 'edge')) + '）· 0 token · ¥0（免费）');
+    }
     if (!r.auto) {
       lines.push('· 自动分节：进行中…');
     } else if (r.auto.ok) {
@@ -598,6 +703,14 @@
   function openPaste() {
     el.pasteSheet.classList.remove('hidden');
     el.pasteStatus.classList.add('hidden');
+    fillPasteVoice(el.pasteEngine ? el.pasteEngine.value : 'auto');
+    updatePasteEngineHint();
+    if (!/\.github\.io$/i.test(location.hostname)) {
+      fetch('/api/llm-config', { cache: 'no-cache' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { if (j && j.ok) { LLM_PUBLIC = j; updatePasteEngineHint(); } })
+        .catch(function () {});
+    }
     renderPasteReceipt();
     renderPasteList();
     setTimeout(function () { try { el.pasteText.focus(); } catch (e) {} }, 60);
@@ -610,7 +723,10 @@
 
   function pasteTick() {
     const sec = Math.max(0, Math.round((Date.now() - pasteT0) / 1000));
-    el.pasteStatus.textContent = '正在用 Edge TTS 合成… 已用 ' + sec + ' 秒（需要联网，请稍等）';
+    const eng = el.pasteEngine ? el.pasteEngine.value : 'auto';
+    const what = eng === 'qwen' ? '正在用 Qwen 3.1 TTS Flash 合成…'
+      : (eng === 'auto' ? '正在用 Edge TTS 合成（失败会自动切 Qwen）…' : '正在用 Edge TTS 合成…');
+    el.pasteStatus.textContent = what + ' 已用 ' + sec + ' 秒（需要联网，请稍等）';
   }
 
   function endPasteBusy() {
@@ -643,6 +759,7 @@
     const payload = {
       text: text,
       title: el.pasteTitle.value.trim(),
+      engine: el.pasteEngine ? el.pasteEngine.value : 'auto',
       voice: el.pasteVoice.value,
       rate: parseFloat(el.pasteRate.value) || 1
     };
@@ -658,11 +775,21 @@
       .then(function (res) {
         endPasteBusy();
         const elapsed = Math.max(1, Math.round((Date.now() - pasteT0) / 1000));
+        const usedEngine = res.engine === 'qwen' ? 'qwen' : 'edge';
+        const modelLabel = res.model_label || (usedEngine === 'qwen' ? 'Qwen 3.1 TTS Flash' : 'Edge TTS');
+        const usage = res.tts_usage || null;
         lastPasteReceipt = {
           book: res.book,
           count: res.count,
           duration: res.duration || 0,
+          engine: usedEngine,
+          modelLabel: modelLabel,
           voice: res.voice || '',
+          voiceLabel: res.voice_label || voiceLabel(res.voice || '', usedEngine),
+          ttsUsage: usage,
+          costCny: usage && usage.cost_cny != null ? Number(usage.cost_cny) : 0,
+          fallbackFrom: res.fallback_from || '',
+          fallbackError: res.fallback_error || '',
           elapsed: elapsed,
           auto: null,
           totalElapsed: null
@@ -672,8 +799,15 @@
         el.pasteTitle.value = '';
         closePaste(true);
         pause();
+        let ttsShort;
+        if (usedEngine === 'qwen') {
+          ttsShort = (res.fallback_from === 'edge' ? 'Edge 没连上，已自动改用 ' : '') +
+            modelLabel + '：' + fmtTok((usage || {}).total_tokens) + ' tokens · ' + fmtMoney((usage || {}).cost_cny || 0);
+        } else {
+          ttsShort = 'Edge TTS 免费（0 token · ¥0）';
+        }
         toast('生成好了：' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
-          ' · 合成 ' + elapsed + ' 秒｜Edge TTS 免费（0 token · ¥0）｜后台自动分节中…', 5200);
+          ' · 合成 ' + elapsed + ' 秒｜' + ttsShort + '｜后台自动分节中…', 5200);
         return refreshSources().then(function () {
           selectSource(res.source || 'drafts', { book: res.book, chapter: 1, play: true });
           startAutoSections(res.book, 1, lastPasteReceipt);
@@ -820,7 +954,7 @@
         if (rec) {
           const u = j.usage || {};
           msg = '全部好了：' + rec.count + ' 句 · 时长 ' + HPText.fmtTime(rec.duration || 0) +
-            ' · 全程 ' + rec.totalElapsed + ' 秒｜Edge TTS：0 token · ¥0｜分节 ' +
+            ' · 全程 ' + rec.totalElapsed + ' 秒｜' + ttsShortText(rec) + '｜分节 ' +
             (j.model_label || j.model || 'AI');
           if (u.total_tokens != null) {
             msg += '：' + fmtTok(u.total_tokens) + ' tokens · 缓存命中 ' +
@@ -2192,9 +2326,12 @@
         }
         if (el.setLlmFallback) el.setLlmFallback.checked = !!j.auto_fallback;
         const ps = j.providers || {};
-        providerHint(el.setBailianHint, ps.bailian, 'Qwen 和 GLM 共用这一个 Key');
+        providerHint(el.setBailianHint, ps.bailian, 'Qwen、GLM 和 Qwen TTS 共用这一个 Key' +
+          (ps.bailian && ps.bailian.has_workspace_id ? '；已填业务空间 ID' : ''));
+        if (el.setBailianWorkspace) el.setBailianWorkspace.value = (ps.bailian && ps.bailian.workspace_id) || '';
         providerHint(el.setDsHint, ps.deepseek, '');
         providerHint(el.setMimoHint, ps.mimo, 'MiMo 2.6 Flash 单独用一个 Key');
+        updatePasteEngineHint();
         const act = j.active || {};
         if (el.setDsStatus) {
           el.setDsStatus.textContent = '当前主模型：' + (act.label || act.model || '未设置') +
@@ -2214,6 +2351,10 @@
     if (el.setDsStatus) el.setDsStatus.textContent = '保存中…';
     const providers = {};
     if (el.setBailianKey && el.setBailianKey.value.trim()) providers.bailian = { api_key: el.setBailianKey.value.trim() };
+    if (el.setBailianWorkspace) {
+      providers.bailian = providers.bailian || {};
+      providers.bailian.workspace_id = el.setBailianWorkspace.value.trim();
+    }
     if (el.setDsKey && el.setDsKey.value.trim()) providers.deepseek = { api_key: el.setDsKey.value.trim() };
     if (el.setMimoKey && el.setMimoKey.value.trim()) providers.mimo = { api_key: el.setMimoKey.value.trim() };
     fetch('/api/llm-config', {
@@ -2278,7 +2419,7 @@
     if (!recent.length) {
       const p = document.createElement('p');
       p.className = 'dim tiny usage-empty';
-      p.textContent = '还没有调用记录。让模型自动分节一次后，这里会出现 token、缓存命中、费用和耗时。';
+      p.textContent = '还没有调用记录。让模型自动分节一次，或用 Qwen TTS 合成一次后，这里会出现 token、缓存命中、费用和耗时。';
       el.usageRecent.appendChild(p);
       return;
     }
@@ -3345,6 +3486,14 @@
       el.pasteClose.addEventListener('click', function () { closePaste(); });
       el.pasteCancel.addEventListener('click', function () { closePaste(); });
       el.pasteGo.addEventListener('click', submitPaste);
+      if (el.pasteEngine) {
+        el.pasteEngine.addEventListener('change', function () {
+          fillPasteVoice(el.pasteEngine.value);
+          updatePasteEngineHint();
+        });
+      }
+      fillPasteVoice(el.pasteEngine ? el.pasteEngine.value : 'auto');
+      updatePasteEngineHint();
     }
     if (el.draftDelBtn) el.draftDelBtn.addEventListener('click', onDraftDelClick);
 

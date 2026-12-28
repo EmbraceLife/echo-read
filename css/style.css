@@ -622,7 +622,7 @@ html[data-dark="1"] .qa-focus-bar{ background:rgba(157,143,240,.16); border-bott
 .book-nl-box button{white-space:nowrap;}
 #bookList .item .nl-prob{font-size:11px; color:var(--dim); margin-left:4px;}
 
-/* ---------- 粘贴生成（Edge TTS → MP3 + 句级时间轴） ---------- */
+/* ---------- 粘贴生成（Edge TTS / Qwen 3.1 TTS Flash → MP3 + 句级时间轴） ---------- */
 .paste-sheet{
   z-index:60; left:0; right:0; max-width:760px; margin:0 auto;
 }
@@ -646,6 +646,7 @@ html[data-dark="1"] .qa-focus-bar{ background:rgba(157,143,240,.16); border-bott
   font:inherit; font-size:13px; padding:5px 8px; border-radius:8px;
   border:1px solid var(--line); background:var(--bg); color:var(--fg);
 }
+.paste-engine-hint,.paste-hint{margin:-2px 0 8px; line-height:1.55;}
 .paste-status{margin:2px 0 8px; line-height:1.55;}
 .paste-status.err{color:#B3261E;}
 html[data-dark="1"] .paste-status.err{color:#FF8F7A;}

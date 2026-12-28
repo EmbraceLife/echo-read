@@ -1,30 +1,65 @@
 #!/usr/bin/env python3
-"""粘贴生成：把一段文字用 Edge TTS 变成「MP3 + 句级时间轴」。
+"""粘贴生成：把一段文字变成「MP3 + 句级时间轴」。
 
-由 serve.py 的 POST /api/paste 通过子进程调用（跑在装了 edge-tts 的 py312 环境里）。
-读 stdin 的 UTF-8 原文，成功时在 stdout 打一行 JSON：
+支持两套 TTS 引擎：
+  - edge：Edge TTS（免费、不需要 Key、需要联网），用 SentenceBoundary 直接拿
+    每句原文和起止时间。
+  - qwen：Qwen 3.1 TTS Flash（阿里云百炼，按 token 计费），走流式 SSE +
+    word_timestamp_enabled，用字级时间戳按标点/换行聚合成句级时间轴。
+
+由 serve.py 的 POST /api/paste 通过子进程调用。读 stdin 的 UTF-8 原文，成功时
+在 stdout 打一行 JSON：
 
     {"ok": true, "book": "drafts/<slug>", "title": "...", "count": 12,
-     "duration": 83.2, "audio": "audio/drafts/<slug>.mp3"}
+     "duration": 83.2, "audio": "audio/drafts/<slug>.mp3", ...}
 
 失败时也打 JSON（{"ok": false, "error": "..."}）并以非 0 退出。
-为什么用 SentenceBoundary 而不是转写：
-  - edge-tts 的 SentenceBoundary 事件本身就带每句的原文、起止时间（offset/duration
-    单位是 100 纳秒，除 1e7 得秒），跟 MP3 是同一次合成出来的，不用再跑 Whisper，
-    也不会听错词。
-  - 需要联网（连微软的朗读服务）；本机只是跑 edge-tts 客户端，免费、不要 API key。
 """
 import argparse
 import asyncio
+import base64
 import json
 import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+
+QWEN_MODEL = "qwen-audio-3.1-tts-flash"
+QWEN_MODEL_LABEL = "Qwen 3.1 TTS Flash"
+QWEN_GENERIC_URL = "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
+QWEN_WORKSPACE_URL = "https://%s.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
+
+EDGE_VOICE_LABELS = {
+    "zh-CN-XiaoxiaoNeural": "晓晓 · 女声",
+    "zh-CN-YunxiNeural": "云希 · 男声",
+    "zh-CN-XiaoyiNeural": "晓伊 · 女声",
+    "en-US-AriaNeural": "Aria · 女声",
+    "en-US-GuyNeural": "Guy · 男声",
+    "en-US-EmmaNeural": "Emma · 女声",
+}
+
+# 已实测支持 word_timestamp_enabled 的 Qwen 3.1 音色
+QWEN_VOICE_META = {
+    "longyan_v3.1": {"label": "龙颜 · 女声", "gender": "f", "lang": "zh"},
+    "yeqinghe_v3.1": {"label": "叶清禾 · 女声", "gender": "f", "lang": "zh"},
+    "longze_v3.1": {"label": "龙泽 · 男声", "gender": "m", "lang": "zh"},
+    "longanlang_v3.1": {"label": "龙安朗 · 男声", "gender": "m", "lang": "zh"},
+    "Ava_v3.1": {"label": "Ava · 女声（英文）", "gender": "f", "lang": "en"},
+    "Brian_v3.1": {"label": "Brian · 男声（英文）", "gender": "m", "lang": "en"},
+}
+
+_SENT_PUNCT = "。！？!?；;"
+_CLOSERS = "”’\"'）)]】」』》〉"
+_ABBREV = {
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "vs", "etc", "e.g", "i.e",
+    "no", "st", "fig", "eq", "al", "inc", "ltd", "co", "cf", "pp", "vol", "ch",
+}
 
 
 def clean_markdown(raw: str) -> str:
@@ -64,6 +99,175 @@ def clean_markdown(raw: str) -> str:
     return out
 
 
+def _sentence_spans(text: str):
+    """按中英文句末标点、空行/换行切分句子，返回原文下标区间 [start, end)。"""
+    spans = []
+    n = len(text)
+    i = 0
+    start = 0
+
+    def flush(end):
+        nonlocal start
+        if end > start and text[start:end].strip():
+            spans.append((start, end))
+        start = end
+
+    while i < n:
+        c = text[i]
+        if c in "\r\n":
+            j = i + 1
+            while j < n and text[j] in "\r\n \t":
+                j += 1
+            flush(i)
+            start = j
+            i = j
+            continue
+        if c in _SENT_PUNCT or c == "…":
+            j = i + 1
+            while j < n and (text[j] in _SENT_PUNCT or text[j] == "…"):
+                j += 1
+            # 单个省略号夹在句子中间时，不把它当句末
+            if (c == "…" and j - i < 2 and j < n and
+                    not text[j].isspace() and text[j] not in _CLOSERS):
+                i = j
+                continue
+            while j < n and text[j] in _CLOSERS:
+                j += 1
+            flush(j)
+            i = j
+            continue
+        if c == ".":
+            prev = text[i - 1] if i > 0 else ""
+            nxt = text[i + 1] if i + 1 < n else ""
+            if prev.isdigit() and nxt.isdigit():
+                i += 1
+                continue
+            if prev == "." or nxt == ".":
+                i += 1
+                continue
+            if prev.isalnum() or prev in ")]}":
+                k = i - 1
+                while k >= 0 and (text[k].isalnum() or text[k] in "'"):
+                    k -= 1
+                word = text[k + 1:i].lower().strip("'")
+                if word in _ABBREV:
+                    i += 1
+                    continue
+            j = i + 1
+            while j < n and text[j] in _CLOSERS:
+                j += 1
+            k = j
+            while k < n and text[k] in " \t":
+                k += 1
+            if k < n and text[k].islower():
+                i += 1
+                continue
+            flush(j)
+            i = j
+            continue
+        i += 1
+    flush(n)
+    return spans
+
+
+def split_sentences(text: str) -> list:
+    """把文字切成句级片段，保留原文字符（数字、英文、标点不被改写）。"""
+    out = []
+    for a, b in _sentence_spans(text or ""):
+        disp = re.sub(r"\s+", " ", text[a:b]).strip()
+        if not disp:
+            continue
+        norm = re.sub(r"\s+", "", disp)
+        if not norm:
+            continue
+        out.append({"text": disp, "norm_len": len(norm)})
+    return out
+
+
+def _clean_words(words: list) -> list:
+    """把 Qwen 字级时间戳整理成按累计字符位置排列的词条列表。"""
+    out = []
+    pos = 0
+    for w in words or []:
+        if not isinstance(w, dict):
+            continue
+        t = str(w.get("text") or "")
+        tn = re.sub(r"\s+", "", t)
+        if not tn:
+            continue
+        try:
+            st = float(w.get("begin_time", 0)) / 1000.0
+            en = float(w.get("end_time", 0)) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        if en < st:
+            en = st + 0.02
+        out.append({"text": t, "ws": pos, "we": pos + len(tn), "start": st, "end": en})
+        pos += len(tn)
+    return out
+
+
+def build_sentences_from_words(words: list, original_text: str) -> list:
+    """把 Qwen 的字级时间戳聚合成句级时间轴。
+
+    Qwen 的 sentence 事件按约 120 字切块，不等于句号级句子。这里优先利用
+    words 文本顺序与原文忽略空白后的精确对应关系，把每个原文句子映射到
+    对应字的时间戳；如果 TTS 做了数字/符号归一化导致文本长度不同，就按
+    字符位置等比例映射，保证时间轴仍然连续、覆盖全文。
+    """
+    entries = _clean_words(words)
+    if not entries:
+        return []
+    orig = split_sentences(original_text)
+    if not orig:
+        # 原文极端情况下没有切出句子：直接用字流文本兜底
+        wtext = "".join(e["text"] for e in entries)
+        return [{"text": wtext, "start": round(entries[0]["start"], 3),
+                 "end": round(entries[-1]["end"], 3)}]
+
+    word_norm = "".join(e["text"] for e in entries)
+    word_norm = re.sub(r"\s+", "", word_norm)
+    orig_norm = re.sub(r"\s+", "", original_text or "")
+    total_words = entries[-1]["we"]
+    total_orig = sum(s["norm_len"] for s in orig)
+
+    if word_norm == orig_norm:
+        ranges = []
+        pos = 0
+        for s in orig:
+            ranges.append((pos, pos + s["norm_len"]))
+            pos += s["norm_len"]
+    else:
+        bounds = [0]
+        cum = 0
+        for s in orig:
+            cum += s["norm_len"]
+            bounds.append(int(round(cum / total_orig * total_words)) if total_orig else 0)
+        bounds[-1] = total_words
+        for i in range(1, len(bounds)):
+            if bounds[i] < bounds[i - 1]:
+                bounds[i] = bounds[i - 1]
+        ranges = [(bounds[i], bounds[i + 1]) for i in range(len(orig))]
+
+    out = []
+    for s, (a, b) in zip(orig, ranges):
+        members = []
+        for i, e in enumerate(entries):
+            # 用字的最后一个字符所在位置决定归属；跨句边界的“。短”归下一句
+            last = e["we"] - 1
+            if a <= last < b:
+                members.append(i)
+        if not members:
+            mid = (a + b) / 2.0
+            best = min(range(len(entries)),
+                       key=lambda k: abs((entries[k]["ws"] + entries[k]["we"]) / 2.0 - mid))
+            members = [best]
+        st = entries[members[0]]["start"]
+        en = entries[members[-1]]["end"]
+        out.append({"text": s["text"], "start": round(st, 3), "end": round(en, 3)})
+    return out
+
+
 def pick_voice(text: str, voice: str) -> str:
     """voice=auto 时按文字里汉字多不多选中文/英文默认音色。"""
     v = (voice or "").strip()
@@ -88,7 +292,57 @@ def friendly_error(e: Exception) -> str:
     brief = re.sub(r"\s+", " ", s)[:160]
     if any(k in low for k in net_keys):
         return "Edge TTS 需要联网才能合成，现在连不上微软朗读服务（%s）。检查网络后再试一次。" % brief
-    return "合成失败：%s" % brief
+    return "Edge TTS 合成失败：%s" % brief
+
+
+def friendly_qwen_error(e: Exception) -> str:
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception:
+            raw = ""
+        detail = raw
+        try:
+            obj = json.loads(raw)
+            detail = str(obj.get("message") or obj.get("error") or raw)
+        except Exception:
+            pass
+        detail = re.sub(r"\s+", " ", detail)[:220]
+        hint = ""
+        if e.code in (401, 403):
+            hint = "（请检查百炼 API Key 是否正确、模型是否已开通）"
+        elif e.code in (400, 404):
+            hint = "（请检查百炼业务空间 ID 是否填对、模型是否已开通）"
+        return "Qwen TTS 调用失败（HTTP %s）%s：%s" % (e.code, hint, detail or "无详细信息")
+    s = re.sub(r"\s+", " ", str(e) or e.__class__.__name__)[:220]
+    low = s.lower()
+    if any(k in low for k in ("timed out", "timeout", "urlopen error", "connection",
+                              "network", "refused", "reset", "ssl", "nodename")):
+        return "Qwen TTS 连不上阿里云百炼服务（%s）。检查网络后再试一次。" % s
+    return "Qwen TTS 合成失败：%s" % s
+
+
+def qwen_voice_for(voice: str, text: str) -> str:
+    """把 Edge 音色 / auto 映射成 Qwen 3.1 音色，用于自动兜底。"""
+    v = (voice or "").strip()
+    if v in QWEN_VOICE_META:
+        return v
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", text or ""))
+    is_zh = cjk >= 4 and cjk >= len((text or "").replace("\n", "")) * 0.08
+    low = v.lower()
+    if v and v != "auto":
+        male = ("yunxi" in low) or ("guy" in low)
+        english = low.startswith("en-")
+        if english:
+            return "Brian_v3.1" if male else "Ava_v3.1"
+        return "longze_v3.1" if male else "longyan_v3.1"
+    return "longyan_v3.1" if is_zh else "Ava_v3.1"
+
+
+def voice_label(engine: str, voice: str) -> str:
+    if engine == "qwen":
+        return (QWEN_VOICE_META.get(voice) or {}).get("label") or voice or "自动"
+    return EDGE_VOICE_LABELS.get(voice, voice or "自动")
 
 
 async def synth(text: str, voice: str, rate: str):
@@ -149,58 +403,238 @@ def write_json(path: str, obj):
     write_atomic(path, (json.dumps(obj, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
 
 
+def _read_bailian_config(root: str):
+    """从 EchoRead 的 data/llm_config.json 读百炼 Key 和可选业务空间 ID。"""
+    key = ""
+    workspace = ""
+    try:
+        with open(os.path.join(root, "data", "llm_config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        prov = ((cfg.get("providers") or {}).get("bailian") or {})
+        key = str(prov.get("api_key") or "").strip()
+        workspace = str(prov.get("workspace_id") or "").strip()
+    except Exception:
+        pass
+    key = key or (os.environ.get("DASHSCOPE_API_KEY") or "").strip()
+    workspace = workspace or (os.environ.get("BAILIAN_WORKSPACE_ID") or "").strip()
+    return key, workspace
+
+
+def qwen_endpoint(workspace: str) -> str:
+    ws = re.sub(r"[^A-Za-z0-9_-]", "", (workspace or "").strip())
+    if ws:
+        return QWEN_WORKSPACE_URL % ws
+    return QWEN_GENERIC_URL
+
+
+def qwen_synth(text: str, voice: str, rate: float, key: str, workspace: str = "",
+               timeout: float = 180.0):
+    """调 Qwen 3.1 TTS Flash 流式 SSE，返回 (MP3 字节, 句级时间轴, usage)。"""
+    if not voice:
+        voice = "longyan_v3.1"
+    if voice not in QWEN_VOICE_META:
+        voice = qwen_voice_for(voice, text)
+    payload = {
+        "model": QWEN_MODEL,
+        "input": {
+            "text": text,
+            "voice": voice,
+            "format": "mp3",
+            "sample_rate": 24000,
+            "rate": round(max(0.5, min(2.0, float(rate or 1.0))), 3),
+            "word_timestamp_enabled": True,
+        },
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        qwen_endpoint(workspace), data=body, method="POST",
+        headers={
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/json",
+            "X-DashScope-SSE": "enable",
+            "Accept": "text/event-stream",
+        },
+    )
+
+    audio_parts = []
+    words_by_idx = {}
+    usage = {}
+    request_id = ""
+    stop_flag = {"done": False}
+
+    def handle_event(raw: str):
+        nonlocal usage, request_id
+        s = (raw or "").strip()
+        if not s or s == "[DONE]":
+            return
+        try:
+            obj = json.loads(s)
+        except Exception:
+            return
+        if not isinstance(obj, dict):
+            return
+        if obj.get("request_id"):
+            request_id = str(obj["request_id"])
+        if isinstance(obj.get("usage"), dict):
+            usage = obj["usage"]
+        out = obj.get("output") if isinstance(obj.get("output"), dict) else {}
+        if obj.get("code") and not out:
+            raise RuntimeError(str(obj.get("message") or obj.get("code")))
+        audio_obj = out.get("audio") if isinstance(out.get("audio"), dict) else {}
+        ad = audio_obj.get("data") or ""
+        if ad:
+            try:
+                audio_parts.append(base64.b64decode(ad))
+            except Exception:
+                raise RuntimeError("Qwen TTS 返回的音频块不是合法 Base64")
+        sent = out.get("sentence") if isinstance(out.get("sentence"), dict) else {}
+        idx = sent.get("index")
+        ws = sent.get("words")
+        if isinstance(idx, int) and isinstance(ws, list) and ws:
+            prev = words_by_idx.get(idx) or []
+            if len(ws) >= len(prev):
+                words_by_idx[idx] = ws
+        if out.get("finish_reason") == "stop":
+            stop_flag["done"] = True
+
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" not in ctype:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                raise RuntimeError("Qwen TTS 返回不是流式事件：" + raw[:160])
+            if obj.get("code") or obj.get("message"):
+                raise RuntimeError(str(obj.get("message") or obj.get("code")))
+            raise RuntimeError("Qwen TTS 没有返回流式音频事件")
+        data_lines = []
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+            if line == "":
+                if data_lines:
+                    handle_event("\n".join(data_lines))
+                    data_lines = []
+                if stop_flag["done"]:
+                    break
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if data_lines and not stop_flag["done"]:
+            handle_event("\n".join(data_lines))
+
+    audio = b"".join(audio_parts)
+    if not audio:
+        raise RuntimeError("Qwen TTS 没有返回音频，请再试一次。")
+    words = []
+    for idx in sorted(words_by_idx):
+        words.extend(words_by_idx[idx])
+    if not words:
+        raise RuntimeError("Qwen TTS 没有返回字级时间戳（这个音色可能不支持时间戳），请换一个音色或改用 Edge TTS。")
+    sents = build_sentences_from_words(words, text)
+    if not sents:
+        raise RuntimeError("Qwen TTS 没有生成可用的句级时间轴，请再试一次。")
+    usage = usage if isinstance(usage, dict) else {}
+    usage = {k: int(usage.get(k) or 0)
+             for k in ("input_tokens", "output_tokens", "total_tokens", "characters")}
+    if not usage["total_tokens"]:
+        usage["total_tokens"] = usage["input_tokens"] + usage["output_tokens"]
+    return audio, sents, usage, voice, request_id
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True, help="EchoRead 根目录（serve.py 的 ROOT）")
     ap.add_argument("--slug", required=True, help="草稿 id，例如 20261226-183512（纯小写字母数字和连字符）")
     ap.add_argument("--title", default="", help="标题；留空就用第一行文字")
-    ap.add_argument("--voice", default="auto", help="Edge TTS 音色名，或 auto")
+    ap.add_argument("--voice", default="auto", help="音色名；auto 自动选")
     ap.add_argument("--rate", type=float, default=1.0, help="语速倍数，1.0 正常")
+    ap.add_argument("--engine", default="auto", choices=("auto", "edge", "qwen"),
+                    help="auto=Edge 优先失败转 Qwen；edge=只用 Edge；qwen=只用 Qwen")
     args = ap.parse_args()
 
     try:
-        out = {"ok": False}
         raw = sys.stdin.buffer.read().decode("utf-8", "replace")
         text = clean_markdown(raw)
         if not text.strip():
-            out["error"] = "粘贴的文字清洗后是空的，没有可朗读的内容。"
-            print(json.dumps(out, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": "粘贴的文字清洗后是空的，没有可朗读的内容。"}, ensure_ascii=False))
             return 2
         if len(text) > 20000:
-            out["error"] = "文字太长了（清洗后 %d 字，上限约 2 万字），请分两段粘贴。" % len(text)
-            print(json.dumps(out, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": "文字太长了（清洗后 %d 字，上限约 2 万字），请分两段粘贴。" % len(text)}, ensure_ascii=False))
             return 2
         slug = re.sub(r"[^a-z0-9_-]", "", args.slug.lower())
         if not slug:
-            out["error"] = "内部错误：草稿编号不合法。"
-            print(json.dumps(out, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": "内部错误：草稿编号不合法。"}, ensure_ascii=False))
             return 2
         title = re.sub(r"\s+", " ", args.title or "").strip()
         if not title:
             first = next((ln.strip() for ln in text.split("\n") if ln.strip()), "粘贴朗读")
             title = first[:28] + ("…" if len(first) > 28 else "")
-        voice = pick_voice(text, args.voice)
-        rate_s = edge_rate(args.rate)
 
-        try:
-            audio, sents = asyncio.run(synth(text, voice, rate_s))
-        except ModuleNotFoundError as e:
-            out["error"] = "这台电脑的 Python 环境里没装 edge-tts（%s）。需要用装了 edge-tts 的 py312 解释器运行。" % e
-            print(json.dumps(out, ensure_ascii=False))
-            return 3
-        except Exception as e:
-            out["error"] = friendly_error(e)
-            print(json.dumps(out, ensure_ascii=False))
-            return 3
-        if not audio:
-            out["error"] = "Edge TTS 没有返回音频，请再试一次。"
-            print(json.dumps(out, ensure_ascii=False))
-            return 3
-        if not sents:
-            out["error"] = "Edge TTS 没有返回句级时间戳，请再试一次。"
-            print(json.dumps(out, ensure_ascii=False))
-            return 3
+        engine = args.engine
+        raw_voice = (args.voice or "auto").strip()
+        is_qwen_voice = raw_voice in QWEN_VOICE_META
+        edge_voice = None
+        used_engine = ""
+        used_voice = ""
+        audio = b""
+        sents = []
+        usage = None
+        fallback_from = ""
+        fallback_reason = ""
 
+        t0 = time.time()
+        if engine in ("auto", "edge"):
+            edge_voice = pick_voice(text, "auto" if is_qwen_voice else raw_voice)
+            try:
+                audio, sents = asyncio.run(synth(text, edge_voice, edge_rate(args.rate)))
+                if not audio:
+                    raise RuntimeError("Edge TTS 没有返回音频")
+                if not sents:
+                    raise RuntimeError("Edge TTS 没有返回句级时间戳")
+                used_engine = "edge"
+                used_voice = edge_voice
+            except ModuleNotFoundError as e:
+                err = "这台电脑的 Python 环境里没装 edge-tts（%s）。需要用装了 edge-tts 的 py312 解释器运行。" % e
+                if engine == "edge":
+                    print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+                    return 3
+                fallback_reason = err
+                engine = "qwen"
+            except Exception as e:
+                err = friendly_error(e)
+                if engine == "edge":
+                    print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+                    return 3
+                fallback_reason = err
+                engine = "qwen"
+
+        if engine == "qwen":
+            key, workspace = _read_bailian_config(os.path.abspath(args.root))
+            if not key:
+                msg = "还没配置阿里云百炼 API Key，请到 EchoRead 设置里填写后再用 Qwen TTS。"
+                if fallback_reason:
+                    msg = "Edge TTS 失败（%s）；%s" % (fallback_reason, msg)
+                print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+                return 4
+            qvoice = raw_voice if is_qwen_voice else qwen_voice_for(raw_voice, text)
+            try:
+                audio, sents, usage, qvoice, _rid = qwen_synth(
+                    text, qvoice, args.rate, key, workspace)
+                used_engine = "qwen"
+                used_voice = qvoice
+                if fallback_reason:
+                    fallback_from = "edge"
+            except Exception as e:
+                err = friendly_qwen_error(e)
+                if fallback_reason:
+                    err = "Edge TTS 失败（%s）；自动改用 Qwen 3.1 TTS Flash 也失败（%s）" % (fallback_reason, err)
+                print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+                return 5
+
+        synth_ms = int((time.time() - t0) * 1000)
         root = os.path.abspath(args.root)
         book_id = "drafts/" + slug
         audio_rel = "audio/drafts/%s.mp3" % slug
@@ -217,6 +651,15 @@ def main():
             duration = round(sents[-1]["end"] + 0.2, 2)
         sents = normalize_sentences(sents, duration)
 
+        is_qwen = used_engine == "qwen"
+        engine_label = QWEN_MODEL_LABEL if is_qwen else "Edge TTS"
+        if is_qwen:
+            source = "Qwen 3.1 TTS Flash · 粘贴生成（字级时间戳聚合）"
+            model = QWEN_MODEL
+        else:
+            source = "Edge TTS · 粘贴生成（SentenceBoundary 时间戳）"
+            model = "edge-tts"
+
         sentences = {
             "meta": {
                 "book": book_id,
@@ -225,7 +668,9 @@ def main():
                 "audio": audio_rel,
                 "duration": duration,
                 "leadMs": 500,
-                "source": "Edge TTS · 粘贴生成（SentenceBoundary 时间戳）",
+                "source": source,
+                "tts_engine": used_engine,
+                "tts_model": model,
             },
             "segments": [
                 {"id": i, "start": s["start"], "end": s["end"], "text": s["text"], "src": [i]}
@@ -256,8 +701,18 @@ def main():
             "count": len(sents),
             "duration": duration,
             "audio": audio_rel,
-            "voice": voice,
+            "voice": used_voice,
+            "voice_label": voice_label(used_engine, used_voice),
+            "engine": used_engine,
+            "model": model,
+            "model_label": engine_label,
+            "elapsed_ms": synth_ms,
         }
+        if is_qwen:
+            out["tts_usage"] = usage or {}
+        if fallback_from == "edge":
+            out["fallback_from"] = "edge"
+            out["fallback_error"] = fallback_reason[:240]
         print(json.dumps(out, ensure_ascii=False))
         return 0
     except Exception as e:
