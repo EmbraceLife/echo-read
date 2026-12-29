@@ -75,15 +75,6 @@
 
 <main id="stage" aria-live="polite"></main>
 
-<!-- 本章生成信息：正文下方常驻显示这一章的 MP3 + 文稿/时间轴由谁生成、估算花了多少钱 -->
-<section id="genInfo" class="gen-info hidden" aria-label="本章生成信息">
-  <div class="gen-info-row">
-    <span id="genInfoModel" class="gen-info-model"></span>
-    <span id="genInfoBadge" class="gen-info-badge"></span>
-  </div>
-  <div id="genInfoDetail" class="gen-info-detail"></div>
-</section>
-
 <!-- 句子迷你地图：当前章节每句一条小短横，当前句高亮；点短横跳到那一句 -->
 <nav id="miniMap" class="minimap hidden" aria-label="句子迷你地图"></nav>
 
@@ -94,15 +85,31 @@
   <button id="nextBtn" class="nav" aria-label="下一句">▶</button>
 
   <div class="subbar">
-    <button id="loop3Btn" class="chip" title="本句循环 3 遍（问答聚焦时 = 整组问答循环 3 遍）">循环 3 遍</button>
-    <button id="bookBtn" class="chip">复习台</button>
-    <button id="qaListBtn" class="chip" title="打开 / 关闭本章问答清单（W）">问答清单</button>
-    <button id="pasteBtn" class="chip" title="粘贴一段文字，用 Edge TTS 或 Qwen 3.1 TTS Flash 合成语音和逐句时间轴（需要联网）">📋 粘贴生成</button>
-    <button id="draftDelBtn" class="chip danger hidden" title="删除当前打开的这条粘贴草稿（音频和句子数据一起删掉，不能恢复）">🗑 删除这条草稿</button>
-    <button id="markBtn" class="chip">标记短语</button>
-    <span id="stats" class="dim tiny"></span>
+    <span class="subbar-main">
+      <button id="loop3Btn" class="chip" title="本句循环 3 遍（问答聚焦时 = 整组问答循环 3 遍）">循环 3 遍</button>
+      <button id="bookBtn" class="chip">复习台</button>
+      <button id="qaListBtn" class="chip" title="打开 / 关闭本章问答清单（W）">问答清单</button>
+      <button id="pasteBtn" class="chip" title="粘贴一段文字，用 Edge TTS 或 Qwen 3.1 TTS Flash 合成语音和逐句时间轴（需要联网）">📋 粘贴生成</button>
+      <button id="draftDelBtn" class="chip danger hidden" title="删除当前打开的这条粘贴草稿（音频和句子数据一起删掉，不能恢复）">🗑 删除这条草稿</button>
+      <button id="markBtn" class="chip">标记短语</button>
+      <span id="stats" class="dim tiny"></span>
+    </span>
+    <button id="genInfoBtn" class="chip gen-info-btn hidden" type="button" aria-haspopup="dialog" aria-expanded="false" title="查看本章生成模型与潜在花费">生成详情</button>
   </div>
 </footer>
+
+<!-- 本章生成详情小窗：点底栏「生成详情」打开，按 Esc 或点外面关闭 -->
+<div id="genInfoPop" class="gen-pop hidden" role="dialog" aria-labelledby="genInfoPopTitle">
+  <div class="gen-pop-head">
+    <div class="gen-pop-head-text">
+      <div id="genInfoPopTitle" class="gen-pop-title">本章生成详情</div>
+      <div id="genInfoPopSub" class="gen-pop-sub"></div>
+    </div>
+    <button id="genInfoClose" class="chip icon" type="button" aria-label="关闭生成详情" title="关闭（Esc）">✕</button>
+  </div>
+  <div id="genInfoPopBody" class="gen-pop-body"></div>
+  <div class="gen-pop-foot">按 Esc 或点小窗外面的空白处关闭</div>
+</div>
 
 <!-- 粘贴生成：把文字贴进来，用 Edge TTS 或 Qwen 3.1 TTS Flash 合成 MP3 + 句级时间轴 -->
 <div id="pasteSheet" class="sheet paste-sheet hidden" role="dialog" aria-label="粘贴生成朗读">

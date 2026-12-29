@@ -12,10 +12,11 @@
     variantBar: document.getElementById('variantBar'),
     chapterSelect: document.getElementById('chapterSelect'),
     chapterTitle: document.getElementById('chapterTitle'),
-    genInfo: document.getElementById('genInfo'),
-    genInfoModel: document.getElementById('genInfoModel'),
-    genInfoBadge: document.getElementById('genInfoBadge'),
-    genInfoDetail: document.getElementById('genInfoDetail'),
+    genInfoBtn: document.getElementById('genInfoBtn'),
+    genInfoPop: document.getElementById('genInfoPop'),
+    genInfoClose: document.getElementById('genInfoClose'),
+    genInfoPopSub: document.getElementById('genInfoPopSub'),
+    genInfoPopBody: document.getElementById('genInfoPopBody'),
     timecode: document.getElementById('timecode'),
     speedBtn: document.getElementById('speedBtn'),
     gearBtn: document.getElementById('gearBtn'),
@@ -1233,7 +1234,7 @@
     }
     if (window.HPCards) window.HPCards.setContext('');
     HPStore.setContext('', 'data/notes.json');
-    if (el.genInfo) el.genInfo.classList.add('hidden');
+    hideGenInfo();
     el.stage.innerHTML = '';
     const box = document.createElement('div');
     box.className = 'empty-source';
@@ -1337,7 +1338,7 @@
       })
       .catch(function (e) {
         console.error(e);
-        if (el.genInfo) el.genInfo.classList.add('hidden');
+        hideGenInfo();
         el.stage.innerHTML = '<p class="dim">这套内容的章节清单读不出来：' + idxPath + '</p>';
       });
   }
@@ -1374,10 +1375,13 @@
     });
   }
 
-  /* ==================== 本章生成信息 ====================
-     正文下方常驻一条：这一章的 MP3 + 文稿/时间轴是谁生成的、潜在花了多少钱。
+  /* ==================== 本章生成详情 ====================
+     底栏右下角只留一个「生成详情」按钮（和「循环 3 遍」同一行），点开小窗看：
+     这一章的 MP3 + 文稿/时间轴是谁生成的、潜在花了多少钱、为什么没用 Edge TTS。
      新生成的章节会由 serve.py 写进 meta.generation；旧粘贴章节由
      tools/backfill_generation_info.py 回填；旧 whisper/导入章节没有记录就照实显示未记录。 */
+  let currentGenMeta = null;
+
   function genMoney(v) {
     const n = Number(v);
     if (!isFinite(n)) return '';
@@ -1412,87 +1416,189 @@
                     label: 'Qwen 3.1 TTS Flash', free: false, cost_cny: null, cost_source: 'unknown' } };
   }
 
-  function renderGenInfo(meta) {
-    if (!el.genInfo) return;
-    const box = el.genInfo, main = el.genInfoModel, badge = el.genInfoBadge, detail = el.genInfoDetail;
-    main.innerHTML = '';
-    badge.className = 'gen-info-badge';
-    const g = normalizeGenInfo(meta);
-    if (!g) {
-      main.textContent = '本章生成：生成模型未记录 · 费用未记录';
-      badge.classList.add('hidden');
-      detail.textContent = '这一章是旧数据或外部导入，没有记录制作 MP3 和文稿/时间轴用了哪个模型，也没有费用账本。';
-      box.title = '没有这一章的生成记录';
-      box.classList.remove('hidden');
-      return;
-    }
-
+  function genInfoTotals(g) {
     const tts = g.tts || {};
     const norm = g.normalize || null;
     const engine = String(tts.engine || '').toLowerCase();
-    const label = tts.label || (engine === 'edge' ? 'Edge TTS' : (tts.model || '未记录模型'));
-    const isEdge = engine === 'edge';
-
-    function addText(t) { main.appendChild(document.createTextNode(t)); }
-    function addStrong(t) { const b = document.createElement('b'); b.textContent = t; main.appendChild(b); }
-    function addCode(t) { const c = document.createElement('code'); c.textContent = t; main.appendChild(c); }
-
-    addText('本章生成：');
-    addStrong(label);
-    if (tts.model && tts.model !== label) {
-      addText('（');
-      addCode(tts.model);
-      addText('）');
-    }
-    addText(' 生成 MP3 + 文稿/时间轴');
-    if (norm) {
-      addText('；格式整理：');
-      addStrong(norm.label || norm.model || 'AI 模型');
-    }
-
     const ttsCost = (tts.cost_cny == null) ? null : Number(tts.cost_cny);
     const normCost = norm ? Number(norm.cost_cny || 0) : 0;
     let total = (g.total_cost_cny == null) ? null : Number(g.total_cost_cny);
     if (total == null && ttsCost != null) total = ttsCost + normCost;
+    return { tts: tts, norm: norm, engine: engine, isEdge: engine === 'edge',
+             ttsCost: ttsCost, normCost: normCost, total: total };
+  }
 
-    if (total == null) {
-      badge.textContent = '费用未记录';
-    } else if (total === 0) {
-      badge.textContent = '免费 ¥0';
-      badge.classList.add('free');
+  function genEl(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function genRow(label, value) {
+    const row = genEl('div', 'gen-row');
+    row.appendChild(genEl('div', 'gen-k', label));
+    const v = genEl('div', 'gen-v');
+    if (value == null) {
+      // 留空
+    } else if (typeof value === 'string') {
+      v.textContent = value;
     } else {
-      badge.textContent = '潜在花费 ' + genMoney(total);
-      badge.classList.add('paid');
+      v.appendChild(value);
+    }
+    row.appendChild(v);
+    return row;
+  }
+
+  function genModelValue(tts) {
+    const frag = document.createDocumentFragment();
+    const label = tts.label || (tts.engine === 'edge' ? 'Edge TTS' : (tts.model || '未记录模型'));
+    frag.appendChild(genEl('b', '', label));
+    if (tts.model && tts.model !== label) {
+      frag.appendChild(document.createTextNode('（'));
+      frag.appendChild(genEl('code', '', tts.model));
+      frag.appendChild(document.createTextNode('）'));
+    }
+    frag.appendChild(document.createTextNode(' 生成 MP3 + 文稿/时间轴'));
+    return frag;
+  }
+
+  function genNormalizeValue(norm) {
+    if (!norm) return '没有使用 AI 格式整理（按原格式直接生成）';
+    const frag = document.createDocumentFragment();
+    const label = norm.label || norm.model || 'AI 模型';
+    frag.appendChild(genEl('b', '', label));
+    if (norm.model && norm.model !== label) {
+      frag.appendChild(document.createTextNode('（'));
+      frag.appendChild(genEl('code', '', norm.model));
+      frag.appendChild(document.createTextNode('）'));
+    }
+    frag.appendChild(document.createTextNode(' 整理成适合朗读的格式'));
+    return frag;
+  }
+
+  function genWhyText(g, info) {
+    if (info.isEdge) {
+      return 'Edge TTS 是默认优先的免费引擎；这次 Edge TTS 直接成功，所以没有改用 Qwen 3.1 TTS Flash。';
+    }
+    if (g.fallback_from === 'edge') {
+      const reason = String(g.fallback_reason || '').trim();
+      if (reason) {
+        return '默认先试免费的 Edge TTS，但 Edge TTS 失败了，所以自动改用 Qwen 3.1 TTS Flash。失败原因：' + reason;
+      }
+      return '默认先试免费的 Edge TTS，但 Edge TTS 失败了，所以自动改用 Qwen 3.1 TTS Flash。当时只记下了「Edge TTS 失败后转 Qwen」，没有保存具体报错；以后新生成的章节会把具体失败原因一起记下来。';
+    }
+    return '这次是直接用 Qwen 3.1 TTS Flash 生成的（或当时没有记录到 Edge TTS 失败），没有走「Edge TTS 优先、失败再转 Qwen」的自动兜底。';
+  }
+
+  function fillGenInfoPop(meta) {
+    const body = el.genInfoPopBody;
+    if (!body) return;
+    body.innerHTML = '';
+    if (el.genInfoPopSub) el.genInfoPopSub.textContent = '';
+    const g = normalizeGenInfo(meta);
+    if (!g) {
+      if (el.genInfoPopSub) el.genInfoPopSub.textContent = '这一章没有留下生成记录';
+      body.appendChild(genRow('生成模型', '未记录（旧数据或外部导入）'));
+      body.appendChild(genRow('潜在花费', '未记录'));
+      body.appendChild(genRow('为什么没用 Edge TTS', '没有记录。这一章不是通过 EchoRead 的粘贴生成流程做的，没有留下 Edge TTS 的尝试记录。'));
+      return;
     }
 
-    const bits = [];
-    if (isEdge) {
-      bits.push('配音：Edge TTS 免费 ¥0');
-    } else if (ttsCost != null) {
-      let s = '配音：' + label + ' 按标价估算 ' + genMoney(ttsCost);
+    const info = genInfoTotals(g);
+    const tts = info.tts, norm = info.norm;
+    const label = tts.label || (info.isEdge ? 'Edge TTS' : (tts.model || '未记录模型'));
+    if (el.genInfoPopSub) {
+      el.genInfoPopSub.textContent = g.source || '这一章的 MP3 + 文稿/时间轴';
+    }
+
+    body.appendChild(genRow('生成模型', genModelValue(tts)));
+    body.appendChild(genRow('格式整理', genNormalizeValue(norm)));
+
+    // 费用块
+    const costFrag = document.createDocumentFragment();
+    let costText, badgeText, badgeCls;
+    if (info.total == null) {
+      costText = '费用未记录';
+      badgeText = '';
+      badgeCls = '';
+    } else if (info.total === 0) {
+      costText = '免费 ¥0';
+      badgeText = '免费';
+      badgeCls = 'free';
+    } else {
+      costText = genMoney(info.total);
+      badgeText = '按标价估算';
+      badgeCls = 'paid';
+    }
+    costFrag.appendChild(genEl('span', 'gen-cost-val', costText));
+    if (badgeText) costFrag.appendChild(genEl('span', 'gen-badge ' + badgeCls, badgeText));
+
+    const ul = genEl('ul', 'gen-break');
+    if (info.isEdge) {
+      ul.appendChild(genEl('li', '', '配音：Edge TTS 免费 ¥0'));
+    } else if (info.ttsCost != null) {
+      let s = '配音：' + label + ' · 按标价估算 ' + genMoney(info.ttsCost);
       const tot = tts.usage && Number(tts.usage.total_tokens || 0);
       if (tot) s += '（' + genTokens(tot) + ' tokens）';
-      bits.push(s);
+      ul.appendChild(genEl('li', '', s));
     } else {
-      bits.push('配音：' + label + ' 当时没有留下用量账本，费用算不出来');
+      ul.appendChild(genEl('li', '', '配音：' + label + ' · 费用未记录（当时没有留下用量账本）'));
     }
     if (norm) {
-      let s = '格式整理：' + (norm.label || norm.model || 'AI 模型') + ' 按标价估算 ' + genMoney(normCost);
+      let s = '格式整理：' + (norm.label || norm.model || 'AI 模型') + ' · 按标价估算 ' + genMoney(info.normCost);
       const ntot = norm.usage && Number(norm.usage.total_tokens || 0);
       if (ntot) s += '（' + genTokens(ntot) + ' tokens）';
-      bits.push(s);
+      ul.appendChild(genEl('li', '', s));
     }
-    let d = bits.join('；') + '。';
-    if (total != null && total > 0) {
-      d += '这些是本地按标价算的潜在花费，不是阿里云实际扣款；免费额度内实际账单可能为 ¥0，以阿里云账单为准。';
-    } else if (total === 0) {
-      d += '这一次没有调用付费模型，所以费用是 ¥0。';
-    } else {
-      d += '免费额度内实际账单以阿里云为准。';
+    costFrag.appendChild(ul);
+    costFrag.appendChild(genEl('div', 'gen-note',
+      '本地按标价估算，不是阿里云实际扣款；免费额度内实际账单可能为 ¥0，以阿里云账单为准。'));
+    body.appendChild(genRow('潜在花费', costFrag));
+
+    const whyLabel = info.isEdge ? '为什么用了 Edge TTS' : '为什么没用 Edge TTS';
+    const why = genEl('div', 'gen-why', genWhyText(g, info));
+    body.appendChild(genRow(whyLabel, why));
+  }
+
+  function openGenInfoPop() {
+    if (!currentGenMeta || !el.genInfoPop) return;
+    fillGenInfoPop(currentGenMeta);
+    el.genInfoPop.classList.remove('hidden');
+    if (el.genInfoBtn) el.genInfoBtn.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeGenInfoPop() {
+    if (el.genInfoPop) el.genInfoPop.classList.add('hidden');
+    if (el.genInfoBtn) el.genInfoBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleGenInfoPop() {
+    if (!el.genInfoPop) return;
+    if (el.genInfoPop.classList.contains('hidden')) openGenInfoPop();
+    else closeGenInfoPop();
+  }
+
+  function hideGenInfo() {
+    currentGenMeta = null;
+    closeGenInfoPop();
+    if (el.genInfoBtn) el.genInfoBtn.classList.add('hidden');
+  }
+
+  function renderGenInfo(meta) {
+    currentGenMeta = meta || null;
+    closeGenInfoPop();
+    if (!el.genInfoBtn) return;
+    el.genInfoBtn.classList.remove('hidden');
+    const g = normalizeGenInfo(meta);
+    if (!g) {
+      el.genInfoBtn.title = '查看本章生成详情（生成模型与费用未记录）';
+      return;
     }
-    detail.textContent = d;
-    box.title = g.billing_note || '本地估算，不是阿里云实际扣款；以阿里云账单为准。';
-    box.classList.remove('hidden');
+    const info = genInfoTotals(g);
+    const label = info.tts.label || (info.isEdge ? 'Edge TTS' : (info.tts.model || '未记录模型'));
+    const costText = info.total == null ? '费用未记录' : (info.total === 0 ? '免费 ¥0' : '潜在花费 ' + genMoney(info.total));
+    el.genInfoBtn.title = '查看本章生成详情：' + label + ' · ' + costText;
   }
 
   function loadChapter(n, opts) {
@@ -1505,7 +1611,7 @@
     localStorage.setItem('hp-last-ch:' + S.book, String(n));
     el.chapterSelect.value = String(n);
     el.chapterTitle.textContent = meta.title;
-    if (el.genInfo) el.genInfo.classList.add('hidden');
+    hideGenInfo();
     el.stage.innerHTML = '<p class="dim">载入中…</p>';
     if (el.miniMap) { el.miniMap.classList.add('hidden'); el.miniMap.innerHTML = ''; }
     MM.key = ''; MM.n = 0; MM.lastHi = -1;
@@ -1570,7 +1676,7 @@
       })
       .catch(function (e) {
         console.error(e);
-        if (el.genInfo) el.genInfo.classList.add('hidden');
+        hideGenInfo();
         el.stage.innerHTML = '<p class="dim">这一章的数据读不出来：' + meta.data + '</p>';
       });
   }
@@ -4466,6 +4572,20 @@
       if (el.costSheet && !el.costSheet.classList.contains('hidden')) closeCostSheet(); else openCostSheet();
     });
     if (el.costClose) el.costClose.addEventListener('click', closeCostSheet);
+    if (el.genInfoBtn) el.genInfoBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      toggleGenInfoPop();
+    });
+    if (el.genInfoClose) el.genInfoClose.addEventListener('click', function (e) {
+      e.stopPropagation();
+      closeGenInfoPop();
+    });
+    document.addEventListener('click', function (e) {
+      if (!el.genInfoPop || el.genInfoPop.classList.contains('hidden')) return;
+      if (el.genInfoPop.contains(e.target)) return;
+      if (el.genInfoBtn && el.genInfoBtn.contains(e.target)) return;
+      closeGenInfoPop();
+    });
     if (el.usageOpenCost) el.usageOpenCost.addEventListener('click', function () {
       closePanel();
       openCostSheet();
@@ -4592,6 +4712,7 @@
         if (!el.blackout.classList.contains('hidden')) { setBlack(false); return; }
         if (!el.tip.classList.contains('hidden')) { hideTip(); return; }
         if (!el.lineActs.classList.contains('hidden')) { hideActs(); return; }
+        if (el.genInfoPop && !el.genInfoPop.classList.contains('hidden')) { closeGenInfoPop(); return; }
         if (!el.pasteSheet.classList.contains('hidden')) { closePaste(); return; }
       if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }
         if (!el.sheet.classList.contains('hidden')) { closeSheet(); return; }

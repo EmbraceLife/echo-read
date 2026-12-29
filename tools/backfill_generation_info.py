@@ -137,6 +137,16 @@ def build_generation(meta, recs, engine):
         "source": source,
     }
 
+    if engine == "qwen":
+        fb = [r for r in (usage.get("tts") or []) if r.get("fallback_from") == "edge"]
+        if fb:
+            gen["fallback_from"] = "edge"
+            for r in reversed(fb):
+                reason = str(r.get("fallback_reason") or "").strip()
+                if reason:
+                    gen["fallback_reason"] = reason[:300]
+                    break
+
     norm_recs = usage.get("normalize") or []
     if norm_recs:
         norm_cost = _sum_cost(norm_recs)

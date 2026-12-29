@@ -583,7 +583,7 @@ def record_usage(purpose, provider, model, usage=None, ok=True, error=None, late
     if error:
         rec["error"] = str(error)[:300]
     if isinstance(meta, dict):
-        for k in ("book", "chapter", "attempt", "fallback_from"):
+        for k in ("book", "chapter", "attempt", "fallback_from", "fallback_reason"):
             if meta.get(k) not in (None, ""):
                 rec[k] = meta[k]
     with USAGE_LOCK:
@@ -1632,6 +1632,7 @@ class Handler(SimpleHTTPRequestHandler):
                         "book": book_id,
                         "chapter": 1,
                         "fallback_from": "edge" if res.get("fallback_from") == "edge" else "",
+                        "fallback_reason": (res.get("fallback_error") or "")[:300],
                     },
                 )
                 res["tts_usage"] = {
@@ -1699,6 +1700,11 @@ class Handler(SimpleHTTPRequestHandler):
             "cost_kind": "estimated",
             "source": res.get("source") or "",
         }
+        if res.get("fallback_from") == "edge" and engine == "qwen":
+            gen["fallback_from"] = "edge"
+            reason = str(res.get("fallback_error") or "").strip()
+            if reason:
+                gen["fallback_reason"] = reason[:300]
         if norm_payload:
             nu = norm_payload.get("usage") if isinstance(norm_payload.get("usage"), dict) else {}
             try:
