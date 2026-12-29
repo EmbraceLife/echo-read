@@ -75,6 +75,15 @@
 
 <main id="stage" aria-live="polite"></main>
 
+<!-- 本章生成信息：正文下方常驻显示这一章的 MP3 + 文稿/时间轴由谁生成、估算花了多少钱 -->
+<section id="genInfo" class="gen-info hidden" aria-label="本章生成信息">
+  <div class="gen-info-row">
+    <span id="genInfoModel" class="gen-info-model"></span>
+    <span id="genInfoBadge" class="gen-info-badge"></span>
+  </div>
+  <div id="genInfoDetail" class="gen-info-detail"></div>
+</section>
+
 <!-- 句子迷你地图：当前章节每句一条小短横，当前句高亮；点短横跳到那一句 -->
 <nav id="miniMap" class="minimap hidden" aria-label="句子迷你地图"></nav>
 

@@ -1646,10 +1646,120 @@ class Handler(SimpleHTTPRequestHandler):
                 }
             except Exception as e:
                 res["usage_error"] = str(e)
+        try:
+            gen_info = self._generation_from_paste_result(res, norm_payload)
+            self._save_generation_info(collection, slug, gen_info)
+            res["generation"] = gen_info
+        except Exception as e:
+            res["generation_save_error"] = str(e)
         res["ok"] = True
         res["source"] = collection
         res["collection"] = collection
         return self._reply_json(200, res)
+
+    def _generation_from_paste_result(self, res, norm_payload):
+        """把这次粘贴生成的「谁做的 MP3/文稿 + 本地估算花了多少钱」整理成一份可落盘的信息。"""
+        engine = str(res.get("engine") or "").strip().lower()
+        if engine not in ("qwen", "edge"):
+            engine = "edge" if str(res.get("model") or "") == "edge-tts" else "qwen"
+        if engine == "edge":
+            tts = {
+                "engine": "edge",
+                "model": res.get("model") or "edge-tts",
+                "label": res.get("model_label") or "Edge TTS",
+                "free": True,
+                "cost_cny": 0.0,
+                "cost_source": "free",
+            }
+        else:
+            u = res.get("tts_usage") if isinstance(res.get("tts_usage"), dict) else {}
+            c = u.get("cost_cny")
+            try:
+                c = round(float(c), 6) if c is not None else None
+            except (TypeError, ValueError):
+                c = None
+            tts = {
+                "engine": "qwen",
+                "model": res.get("model") or QWEN_TTS_MODEL,
+                "label": res.get("model_label") or QWEN_TTS_LABEL,
+                "free": False,
+                "cost_cny": c,
+                "cost_source": "estimated" if c is not None else "unknown",
+            }
+            if u:
+                tts["usage"] = {
+                    "input_tokens": int(u.get("input_tokens") or 0),
+                    "output_tokens": int(u.get("output_tokens") or 0),
+                    "total_tokens": int(u.get("total_tokens") or 0),
+                    "requests": 1,
+                }
+        gen = {
+            "v": 1,
+            "tts": tts,
+            "cost_kind": "estimated",
+            "source": res.get("source") or "",
+        }
+        if norm_payload:
+            nu = norm_payload.get("usage") if isinstance(norm_payload.get("usage"), dict) else {}
+            try:
+                nc = round(float(nu.get("cost_cny") or 0), 6)
+            except (TypeError, ValueError):
+                nc = 0.0
+            gen["normalize"] = {
+                "model": norm_payload.get("model") or "",
+                "label": norm_payload.get("model_label") or norm_payload.get("model") or "格式整理模型",
+                "cost_cny": nc,
+                "cost_source": "estimated",
+                "usage": {
+                    "input_tokens": int(nu.get("input_tokens") or 0),
+                    "output_tokens": int(nu.get("output_tokens") or 0),
+                    "total_tokens": int(nu.get("total_tokens") or 0),
+                    "requests": 1,
+                },
+            }
+        if tts.get("cost_cny") is None:
+            gen["total_cost_cny"] = None
+        else:
+            total = float(tts.get("cost_cny") or 0)
+            if gen.get("normalize"):
+                total += float(gen["normalize"].get("cost_cny") or 0)
+            gen["total_cost_cny"] = round(total, 6)
+        gen["billing_note"] = "本地按标价估算，不是阿里云实际扣款；免费额度内实际账单可能为 ¥0，以阿里云账单为准。"
+        return gen
+
+    def _write_json_atomic(self, path, doc):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, indent=1)
+            fh.write("\n")
+        os.replace(tmp, path)
+
+    def _save_generation_info(self, collection, slug, generation):
+        """把生成信息同时写进 ch01.sentences.json 的 meta 和 index.json 的章节条目。"""
+        ddir = os.path.join(ROOT, "data", collection, slug)
+        spath = os.path.join(ddir, "ch01.sentences.json")
+        ipath = os.path.join(ddir, "index.json")
+        with open(spath, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        meta = doc.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            doc["meta"] = meta
+        if not generation.get("source") and meta.get("source"):
+            generation["source"] = meta.get("source")
+        meta["tts_engine"] = generation["tts"].get("engine") or meta.get("tts_engine")
+        meta["tts_model"] = generation["tts"].get("model") or meta.get("tts_model")
+        meta["generation"] = generation
+        self._write_json_atomic(spath, doc)
+        try:
+            with open(ipath, encoding="utf-8") as fh:
+                idx = json.load(fh)
+            chapters = idx.get("chapters") if isinstance(idx, dict) else None
+            if isinstance(chapters, list) and chapters:
+                chapters[0]["generation"] = generation
+                self._write_json_atomic(ipath, idx)
+        except Exception:
+            pass
 
     def _register_paste(self, collection, book_id, title, count, duration, engine_label="Edge TTS",
                         mode="text", qa_count=0):

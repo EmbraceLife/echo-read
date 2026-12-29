@@ -205,6 +205,33 @@ html[data-dark="1"] .line-acts .la.qaa{color:#5BC98A; border-color:#5BC98A; back
   box-shadow:0 0 0 1px rgba(0,0,0,.08);
 }
 
+/* ---------- 本章生成信息（正文下方） ---------- */
+.gen-info{
+  flex:0 0 auto; margin:0 clamp(12px,4vw,64px) 6px;
+  padding:8px 14px 9px; border:1px solid var(--line); border-radius:12px;
+  background:var(--card); color:var(--fg);
+  font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+}
+.gen-info.hidden{display:none;}
+.gen-info-row{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}
+.gen-info-model{font-size:12.5px; line-height:1.5; min-width:0; overflow-wrap:anywhere;}
+.gen-info-model b{font-weight:600;}
+.gen-info-model code{font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--dim);}
+.gen-info-badge{
+  flex:0 0 auto; font-size:12px; font-weight:600; line-height:1.4;
+  padding:2px 9px; border-radius:999px; border:1px solid var(--line);
+  color:var(--fg); background:var(--bg); white-space:nowrap;
+}
+.gen-info-badge.paid{color:var(--accent); border-color:var(--accent); background:var(--accent-soft);}
+.gen-info-badge.free{color:#1F7A4D; border-color:#8DBFA3; background:rgba(31,122,77,.08);}
+html[data-dark="1"] .gen-info-badge.free{color:#6BD69B; border-color:#35674B; background:rgba(107,214,155,.10);}
+.gen-info-detail{margin-top:3px; font-size:11.5px; line-height:1.55; color:var(--dim); overflow-wrap:anywhere;}
+@media (max-width:760px){
+  .gen-info{margin:0 8px 4px; padding:6px 10px 7px;}
+  .gen-info-model{font-size:11.5px;}
+  .gen-info-detail{font-size:11px;}
+}
+
 /* ---------- 底栏 ---------- */
 #bottom{
   flex:0 0 auto; display:flex; flex-wrap:wrap; align-items:center; justify-content:center;

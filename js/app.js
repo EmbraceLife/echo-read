@@ -12,6 +12,10 @@
     variantBar: document.getElementById('variantBar'),
     chapterSelect: document.getElementById('chapterSelect'),
     chapterTitle: document.getElementById('chapterTitle'),
+    genInfo: document.getElementById('genInfo'),
+    genInfoModel: document.getElementById('genInfoModel'),
+    genInfoBadge: document.getElementById('genInfoBadge'),
+    genInfoDetail: document.getElementById('genInfoDetail'),
     timecode: document.getElementById('timecode'),
     speedBtn: document.getElementById('speedBtn'),
     gearBtn: document.getElementById('gearBtn'),
@@ -1229,6 +1233,7 @@
     }
     if (window.HPCards) window.HPCards.setContext('');
     HPStore.setContext('', 'data/notes.json');
+    if (el.genInfo) el.genInfo.classList.add('hidden');
     el.stage.innerHTML = '';
     const box = document.createElement('div');
     box.className = 'empty-source';
@@ -1332,6 +1337,7 @@
       })
       .catch(function (e) {
         console.error(e);
+        if (el.genInfo) el.genInfo.classList.add('hidden');
         el.stage.innerHTML = '<p class="dim">这套内容的章节清单读不出来：' + idxPath + '</p>';
       });
   }
@@ -1368,6 +1374,127 @@
     });
   }
 
+  /* ==================== 本章生成信息 ====================
+     正文下方常驻一条：这一章的 MP3 + 文稿/时间轴是谁生成的、潜在花了多少钱。
+     新生成的章节会由 serve.py 写进 meta.generation；旧粘贴章节由
+     tools/backfill_generation_info.py 回填；旧 whisper/导入章节没有记录就照实显示未记录。 */
+  function genMoney(v) {
+    const n = Number(v);
+    if (!isFinite(n)) return '';
+    if (n === 0) return '¥0';
+    if (n >= 1) return '¥' + n.toFixed(2);
+    if (n >= 0.01) return '¥' + n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    return '¥' + n.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+  }
+
+  function genTokens(n) {
+    const v = Number(n) || 0;
+    return String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function normalizeGenInfo(meta) {
+    if (!meta) return null;
+    const g = meta.generation;
+    if (g && g.tts && (g.tts.model || g.tts.label || g.tts.engine)) return g;
+    const src = String(meta.source || '');
+    let eng = String(meta.tts_engine || '').toLowerCase();
+    if (eng !== 'qwen' && eng !== 'edge') {
+      if (/qwen/i.test(src)) eng = 'qwen';
+      else if (/edge\s*tts/i.test(src)) eng = 'edge';
+      else eng = '';
+    }
+    if (!eng) return null;
+    if (eng === 'edge') {
+      return { tts: { engine: 'edge', model: meta.tts_model || 'edge-tts', label: 'Edge TTS',
+                      free: true, cost_cny: 0, cost_source: 'free' } };
+    }
+    return { tts: { engine: 'qwen', model: meta.tts_model || 'qwen-audio-3.1-tts-flash',
+                    label: 'Qwen 3.1 TTS Flash', free: false, cost_cny: null, cost_source: 'unknown' } };
+  }
+
+  function renderGenInfo(meta) {
+    if (!el.genInfo) return;
+    const box = el.genInfo, main = el.genInfoModel, badge = el.genInfoBadge, detail = el.genInfoDetail;
+    main.innerHTML = '';
+    badge.className = 'gen-info-badge';
+    const g = normalizeGenInfo(meta);
+    if (!g) {
+      main.textContent = '本章生成：生成模型未记录 · 费用未记录';
+      badge.classList.add('hidden');
+      detail.textContent = '这一章是旧数据或外部导入，没有记录制作 MP3 和文稿/时间轴用了哪个模型，也没有费用账本。';
+      box.title = '没有这一章的生成记录';
+      box.classList.remove('hidden');
+      return;
+    }
+
+    const tts = g.tts || {};
+    const norm = g.normalize || null;
+    const engine = String(tts.engine || '').toLowerCase();
+    const label = tts.label || (engine === 'edge' ? 'Edge TTS' : (tts.model || '未记录模型'));
+    const isEdge = engine === 'edge';
+
+    function addText(t) { main.appendChild(document.createTextNode(t)); }
+    function addStrong(t) { const b = document.createElement('b'); b.textContent = t; main.appendChild(b); }
+    function addCode(t) { const c = document.createElement('code'); c.textContent = t; main.appendChild(c); }
+
+    addText('本章生成：');
+    addStrong(label);
+    if (tts.model && tts.model !== label) {
+      addText('（');
+      addCode(tts.model);
+      addText('）');
+    }
+    addText(' 生成 MP3 + 文稿/时间轴');
+    if (norm) {
+      addText('；格式整理：');
+      addStrong(norm.label || norm.model || 'AI 模型');
+    }
+
+    const ttsCost = (tts.cost_cny == null) ? null : Number(tts.cost_cny);
+    const normCost = norm ? Number(norm.cost_cny || 0) : 0;
+    let total = (g.total_cost_cny == null) ? null : Number(g.total_cost_cny);
+    if (total == null && ttsCost != null) total = ttsCost + normCost;
+
+    if (total == null) {
+      badge.textContent = '费用未记录';
+    } else if (total === 0) {
+      badge.textContent = '免费 ¥0';
+      badge.classList.add('free');
+    } else {
+      badge.textContent = '潜在花费 ' + genMoney(total);
+      badge.classList.add('paid');
+    }
+
+    const bits = [];
+    if (isEdge) {
+      bits.push('配音：Edge TTS 免费 ¥0');
+    } else if (ttsCost != null) {
+      let s = '配音：' + label + ' 按标价估算 ' + genMoney(ttsCost);
+      const tot = tts.usage && Number(tts.usage.total_tokens || 0);
+      if (tot) s += '（' + genTokens(tot) + ' tokens）';
+      bits.push(s);
+    } else {
+      bits.push('配音：' + label + ' 当时没有留下用量账本，费用算不出来');
+    }
+    if (norm) {
+      let s = '格式整理：' + (norm.label || norm.model || 'AI 模型') + ' 按标价估算 ' + genMoney(normCost);
+      const ntot = norm.usage && Number(norm.usage.total_tokens || 0);
+      if (ntot) s += '（' + genTokens(ntot) + ' tokens）';
+      bits.push(s);
+    }
+    let d = bits.join('；') + '。';
+    if (total != null && total > 0) {
+      d += '这些是本地按标价算的潜在花费，不是阿里云实际扣款；免费额度内实际账单可能为 ¥0，以阿里云账单为准。';
+    } else if (total === 0) {
+      d += '这一次没有调用付费模型，所以费用是 ¥0。';
+    } else {
+      d += '免费额度内实际账单以阿里云为准。';
+    }
+    detail.textContent = d;
+    box.title = g.billing_note || '本地估算，不是阿里云实际扣款；以阿里云账单为准。';
+    box.classList.remove('hidden');
+  }
+
   function loadChapter(n, opts) {
     opts = opts || {};
     // 手动换章（不是定时自己跳的）→ 定时取消，避免两套逻辑打架
@@ -1378,6 +1505,7 @@
     localStorage.setItem('hp-last-ch:' + S.book, String(n));
     el.chapterSelect.value = String(n);
     el.chapterTitle.textContent = meta.title;
+    if (el.genInfo) el.genInfo.classList.add('hidden');
     el.stage.innerHTML = '<p class="dim">载入中…</p>';
     if (el.miniMap) { el.miniMap.classList.add('hidden'); el.miniMap.innerHTML = ''; }
     MM.key = ''; MM.n = 0; MM.lastHi = -1;
@@ -1386,7 +1514,10 @@
       .then(function (r) { return r.json(); })
       .then(function (doc) {
         doc.segments.forEach(function (seg) { seg.text = corrApply(seg.text, n); });
+        if (!doc.meta) doc.meta = {};
+        if (!doc.meta.generation && meta.generation) doc.meta.generation = meta.generation;
         S.ch = doc;
+        renderGenInfo(doc.meta);
         S.hi = 0; S.ws = null; S.loop = null; S.sel = null; S.only = null;
         S.focus = null;
         updateFocusBar();
@@ -1439,6 +1570,7 @@
       })
       .catch(function (e) {
         console.error(e);
+        if (el.genInfo) el.genInfo.classList.add('hidden');
         el.stage.innerHTML = '<p class="dim">这一章的数据读不出来：' + meta.data + '</p>';
       });
   }
