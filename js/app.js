@@ -526,11 +526,74 @@
           variant: qs.get('variant'),
           chapter: isFinite(wantCh) ? wantCh : null
         });
+        maybeRunBridge();
       })
       .catch(function (e) {
         console.error(e);
         el.stage.innerHTML = '<p class="dim">数据没加载出来。请用 start.sh 启动本地服务后访问，不要直接双击 index.html。</p>';
       });
+  }
+
+  /* ==================== Argument Lens 一键朗读桥 ==================== */
+  /* Argument Lens 面板右上角的「朗读」会打开本页，并把文字放在 #bridge=... 哈希里。
+     哈希不会发给服务器；这里读出来后自动切到「模型测评」收藏夹、填好粘贴框并点生成。
+     生成完沿用 submitPaste 的流程：自动打开新书并从第 1 句开始播放。 */
+  let bridgeStarted = false;
+  function parseBridgeHash() {
+    const h = location.hash || '';
+    const m = /(?:^#|&)bridge=([^&]+)/.exec(h);
+    if (!m) return null;
+    try {
+      const raw = decodeURIComponent(m[1]);
+      const doc = JSON.parse(raw);
+      return (doc && typeof doc === 'object') ? doc : null;
+    } catch (e) {
+      console.warn('bridge payload parse failed', e);
+      return null;
+    }
+  }
+  function maybeRunBridge() {
+    if (bridgeStarted) return;
+    const payload = parseBridgeHash();
+    if (!payload) return;
+    bridgeStarted = true;
+    try {
+      const col = normPasteCollection(payload.collection || 'lm_eval');
+      history.replaceState(null, '', location.pathname + '?src=' + encodeURIComponent(col));
+    } catch (e) { try { location.hash = ''; } catch (e2) {} }
+    if (!payload.text || !String(payload.text).trim()) {
+      toast('Argument Lens 送来的内容为空，没有可朗读的文字', 4200);
+      return;
+    }
+    if (/\.github\.io$/i.test(location.hostname)) {
+      toast('公开镜像没有本地粘贴生成接口，请在本机 8793 端口使用', 4200);
+      return;
+    }
+    const col = normPasteCollection(payload.collection || 'lm_eval');
+    S.source = col;
+    if (el.sourceSelect) el.sourceSelect.value = col;
+    const src = (S.sources || []).find(function (x) { return x.id === col; });
+    if (src) buildBookSelect(src);
+    pasteMode = 'text';
+    openPaste();
+    if (el.pasteNormalize) el.pasteNormalize.checked = !!payload.normalize;
+    if (el.pasteTitle) el.pasteTitle.value = String(payload.title || '').slice(0, 120);
+    if (el.pasteText) el.pasteText.value = String(payload.text);
+    if (el.pasteEngine) el.pasteEngine.value = (payload.engine === 'edge' || payload.engine === 'auto') ? payload.engine : 'qwen';
+    fillPasteVoice(el.pasteEngine ? el.pasteEngine.value : 'qwen');
+    if (el.pasteVoice && payload.voice) {
+      const has = Array.prototype.some.call(el.pasteVoice.options, function (o) { return o.value === payload.voice; });
+      if (has) el.pasteVoice.value = payload.voice;
+    }
+    if (el.pasteRate) {
+      const rr = String(payload.rate || '1');
+      const hasRate = Array.prototype.some.call(el.pasteRate.options, function (o) { return o.value === rr; });
+      el.pasteRate.value = hasRate ? rr : '1';
+    }
+    updatePasteModeUI();
+    updatePasteEngineHint();
+    toast('已从 Argument Lens 收到「' + (payload.title || '面板文本') + '」，正在生成…', 3200);
+    setTimeout(function () { submitPaste(); }, 450);
   }
 
   /* ==================== 粘贴生成（Edge TTS / Qwen 3.1 TTS Flash → MP3 + 句级时间轴） ==================== */
@@ -642,8 +705,8 @@
     if (!lastPasteReceipt) { el.pasteReceipt.classList.add('hidden'); return; }
     const r = lastPasteReceipt;
     const eng = r.engine || 'edge';
-    const col = r.collection === 'review_cards' ? 'review_cards' : 'drafts';
-    const cmeta = PASTE_COLLECTIONS[col];
+    const col = normPasteCollection(r.collection);
+    const cmeta = pasteCollectionMeta(col);
     const lines = [
       '🧾 最近一次生成账单',
       '· 存放位置：' + cmeta.title + '（data/' + cmeta.folder + '/ + audio/' + cmeta.folder + '/）',
@@ -718,12 +781,26 @@
       noun: '复习卡',
       delLabel: '🗑 删除这张复习卡',
       listHead: '复习卡（长期收集；点「打开」继续听，不要了就删掉）'
+    },
+    lm_eval: {
+      title: '模型测评',
+      folder: 'lm_eval',
+      noun: '模型测评',
+      delLabel: '🗑 删除这条模型测评朗读',
+      listHead: '模型测评（Argument Lens 送来的朗读稿；点「打开」继续听，不要了就删掉）'
     }
   };
 
-  /* 当前页面决定粘贴存哪儿：在「复习卡」来源（或打开其中某张复习卡）时自动存复习卡，其余存我的粘贴。 */
+  function pasteCollectionMeta(id) {
+    return PASTE_COLLECTIONS[id] || PASTE_COLLECTIONS.drafts;
+  }
+  function normPasteCollection(id) {
+    return PASTE_COLLECTIONS[id] ? id : 'drafts';
+  }
+
+  /* 当前页面决定粘贴存哪儿：「复习卡」「模型测评」来源各自自动存对应收藏夹，其余存我的粘贴。 */
   function currentPasteCollection() {
-    return S.source === 'review_cards' ? 'review_cards' : 'drafts';
+    return PASTE_COLLECTIONS[S.source] ? S.source : 'drafts';
   }
 
   function pasteBooks(collection) {
@@ -734,8 +811,9 @@
 
   function bookCollection(id) {
     if (typeof id !== 'string') return '';
-    if (id.indexOf('drafts/') === 0) return 'drafts';
-    if (id.indexOf('review_cards/') === 0) return 'review_cards';
+    for (const name in PASTE_COLLECTIONS) {
+      if (id.indexOf(name + '/') === 0) return name;
+    }
     return '';
   }
 
@@ -795,10 +873,16 @@
     if (!el.pasteDest) return;
     const col = currentPasteCollection();
     const meta = PASTE_COLLECTIONS[col];
-    el.pasteDest.textContent = col === 'review_cards'
-      ? '📁 存入：复习卡 · data/review_cards/ 与 audio/review_cards/（长期收集；普通文本和问答卡都放这里，不会进 drafts）'
-      : '📁 存入：我的粘贴 · data/drafts/ 与 audio/drafts/（临时草稿）';
-    el.pasteDest.classList.toggle('review', col === 'review_cards');
+    let hint;
+    if (col === 'review_cards') {
+      hint = '📁 存入：复习卡 · data/review_cards/ 与 audio/review_cards/（长期收集；普通文本和问答卡都放这里，不会进 drafts）';
+    } else if (col === 'lm_eval') {
+      hint = '📁 存入：模型测评 · data/lm_eval/ 与 audio/lm_eval/（从 Argument Lens 点「朗读」送来的章节朗读稿，长期保留在这里）';
+    } else {
+      hint = '📁 存入：我的粘贴 · data/drafts/ 与 audio/drafts/（临时草稿）';
+    }
+    el.pasteDest.textContent = hint;
+    el.pasteDest.classList.toggle('review', col !== 'drafts');
   }
 
   function updatePasteModeUI() {
@@ -958,7 +1042,7 @@
         const qaCount = Number(res.qa_count) || 0;
         lastPasteReceipt = {
           book: res.book,
-          collection: res.collection === 'review_cards' ? 'review_cards' : 'drafts',
+          collection: normPasteCollection(res.collection),
           mode: isCards ? 'cards' : 'text',
           qaCount: qaCount,
           count: res.count,
@@ -995,7 +1079,7 @@
         } else {
           ttsShort = 'Edge TTS 免费（0 token · ¥0）';
         }
-        const destShort = lastPasteReceipt.collection === 'review_cards' ? '已存入复习卡' : '已存入我的粘贴';
+        const destShort = '已存入' + pasteCollectionMeta(lastPasteReceipt.collection).title;
         if (isCards) {
           toast('生成好了：' + qaCount + ' 张问答卡 · ' + res.count + ' 句 · 时长 ' + HPText.fmtTime(res.duration || 0) +
             ' · 合成 ' + elapsed + ' 秒' + (normShort ? '｜' + normShort : '') + '｜' + ttsShort +
@@ -1095,7 +1179,7 @@
         const wasCur = (S.book === bookId);
         const col = bookCollection(bookId) || 'drafts';
         return refreshSources().then(function () {
-          toast(col === 'review_cards' ? '这张复习卡已经删除' : '这条草稿已经删除');
+          toast(col === 'review_cards' ? '这张复习卡已经删除' : ('这条' + pasteCollectionMeta(col).noun + '已经删除'));
           if (wasCur) {
             pause();
             const src = S.sources.find(function (x) { return x.id === col; });
@@ -1245,6 +1329,12 @@
         '<code>data/review_cards/</code> 和 <code>audio/review_cards/</code>，不再混进 <code>drafts</code>。</p>' +
         '<p class="dim tiny">🃏 粘贴卡片（问答）会逐张生成本章问答按钮并进入待复习卡片队列；📄 普通文本也会长期留在这里。' +
         '在「我的粘贴」里生成的内容仍然放进 drafts，两边互不打扰。</p>';
+    } else if (src.id === 'lm_eval') {
+      box.innerHTML =
+        '<div class="empty-title">模型测评还是空的</div>' +
+        '<p class="dim">在 <b>Argument Lens</b> 里点开节点面板右上角的「🔊 朗读」，系统会自动把面板里的英文和中文送过来，生成的 MP3 和逐句文稿都存进：<br>' +
+        '<code>data/lm_eval/</code> 和 <code>audio/lm_eval/</code>。</p>' +
+        '<p class="dim tiny">以后每一章、每一个节点的朗读都会集中在这个「模型测评」收藏夹里。也可以停在当前页点底部「📋 粘贴生成」手动添加。</p>';
     } else {
       box.innerHTML = '<div class="empty-title">这里还没有内容</div>' +
         '<p class="dim">切换顶部来源，或点底部「📋 粘贴生成」新建一条。</p>';
@@ -2143,12 +2233,34 @@
   }
 
   /* ==================== 播放控制 ==================== */
+  let autoplayArmed = false;
+  function armAutoplayOnce() {
+    if (autoplayArmed) return;
+    autoplayArmed = true;
+    const go = function (ev) {
+      const t = ev && ev.target;
+      if (t && t.closest && t.closest('#playBtn, .sheet, #pasteSheet')) return;
+      document.removeEventListener('pointerdown', go, true);
+      document.removeEventListener('keydown', go, true);
+      autoplayArmed = false;
+      play();
+    };
+    document.addEventListener('pointerdown', go, true);
+    document.addEventListener('keydown', go, true);
+  }
   function play() {
     audio.play().then(function () {
+      autoplayArmed = false;
       S.playing = true;
       el.playBtn.textContent = '❚❚';
       startLoop();
-    }).catch(function (e) { console.warn(e); });
+    }).catch(function (e) {
+      console.warn(e);
+      if (e && e.name === 'NotAllowedError') {
+        toast('生成好了，但浏览器拦住了自动播放：点一下页面空白处，或点左下角 ▶ 开始播放', 8000);
+        armAutoplayOnce();
+      }
+    });
   }
 
   function pause() {

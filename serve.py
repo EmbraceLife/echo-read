@@ -75,11 +75,14 @@ PASTE_VOICES = PASTE_EDGE_VOICES | PASTE_QWEN_VOICES
 PASTE_ENGINES = {"auto", "edge", "qwen"}
 PASTE_MAX_CHARS = 200000         # 清洗前上限（约 12 万 token，覆盖 5 万～10 万 token 材料）
 PASTE_TIMEOUT = 3600             # 秒；超长文本联网合成最多等 60 分钟
-# 粘贴落盘的两个收藏夹：drafts=临时草稿；review_cards=长期收集的复习卡
+# 粘贴落盘的收藏夹：drafts=临时草稿；review_cards=长期收集的复习卡；lm_eval=Argument Lens 送来的「模型测评」朗读稿
 PASTE_COLLECTIONS = {
     "drafts": {"title": "我的粘贴", "noun": "草稿"},
     "review_cards": {"title": "复习卡", "noun": "复习卡"},
+    "lm_eval": {"title": "模型测评", "noun": "模型测评"},
 }
+# 删空后仍保留来源入口的收藏夹（长期固定文件夹）
+PASTE_KEEP_WHEN_EMPTY = {"review_cards", "lm_eval"}
 QWEN_TTS_MODEL = "qwen-audio-3.1-tts-flash"
 QWEN_TTS_LABEL = "Qwen 3.1 TTS Flash"
 QWEN_TTS_PRICING = {"input": 1.5, "output": 12.0}   # 元 / 百万 token，北京地域
@@ -1913,7 +1916,7 @@ class Handler(SimpleHTTPRequestHandler):
         })
 
     def _handle_paste_delete(self, body):
-        """删除一条粘贴记录：只允许删 drafts/ 或 review_cards/ 下的，文件和登记一起清掉。"""
+        """删除一条粘贴记录：只允许删 PASTE_COLLECTIONS 里的收藏夹下的，文件和登记一起清掉。"""
         if not isinstance(body, dict):
             return self._reply_json(400, {"ok": False, "error": "bad request"})
         book = self._safe_book(body.get("book"))
@@ -1923,7 +1926,7 @@ class Handler(SimpleHTTPRequestHandler):
                 bucket = name
                 break
         if not bucket:
-            return self._reply_json(400, {"ok": False, "error": "只能删除「我的粘贴」草稿或「复习卡」里的条目"})
+            return self._reply_json(400, {"ok": False, "error": "只能删除收藏夹里的粘贴条目"})
         slug = book.split("/", 1)[1]
 
         spath = os.path.join(ROOT, "data", "sources.json")
@@ -1937,7 +1940,7 @@ class Handler(SimpleHTTPRequestHandler):
                     kept = [b for b in (src.get("books") or []) if (b or {}).get("id") != book]
                     src["books"] = kept
                     # 复习卡来源即使空了也保留，页面还在原地等下次粘贴；我的粘贴空了就移除（沿用旧行为）
-                    if not kept and bucket != "review_cards":
+                    if not kept and bucket not in PASTE_KEEP_WHEN_EMPTY:
                         doc["sources"] = [x for x in srcs if x is not src]
                 self._write_json(spath, os.path.join(ROOT, "data", "sources.prev.json"), doc)
         except Exception as e:
