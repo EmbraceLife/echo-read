@@ -13,7 +13,7 @@
     {"ok": true, "book": "<collection>/<slug>", "title": "...", "count": 12,
      "duration": 83.2, "audio": "audio/<collection>/<slug>.mp3", ...}
 
-collection 由 --collection 指定：drafts（我的粘贴）、review_cards（复习卡）或 lm_eval（模型测评）。
+collection 由 --collection 指定：drafts（我的粘贴）、review_cards（复习卡）、lm_eval（模型测评）或 butler_hardware（管家硬件）。
 
 失败时也打 JSON（{"ok": false, "error": "..."}）并以非 0 退出。
 """
@@ -1117,7 +1117,7 @@ def main():
                     help="auto=Edge 优先失败转 Qwen；edge=只用 Edge；qwen=只用 Qwen")
     ap.add_argument("--mode", default="text", choices=("text", "cards"),
                     help="text=普通文本；cards=问答卡片（每张卡生成本章问答按钮）")
-    ap.add_argument("--collection", default="drafts", choices=("drafts", "review_cards", "lm_eval"),
+    ap.add_argument("--collection", default="drafts", choices=("drafts", "review_cards", "lm_eval", "butler_hardware"),
                     help="drafts=我的粘贴；review_cards=复习卡（长期收集）；lm_eval=模型测评（Argument Lens 朗读）")
     args = ap.parse_args()
 

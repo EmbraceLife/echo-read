@@ -788,6 +788,13 @@
       noun: '模型测评',
       delLabel: '🗑 删除这条模型测评朗读',
       listHead: '模型测评（Argument Lens 送来的朗读稿；点「打开」继续听，不要了就删掉）'
+    },
+    butler_hardware: {
+      title: '管家硬件',
+      folder: 'butler_hardware',
+      noun: '资料',
+      delLabel: '🗑 删除这条资料',
+      listHead: '管家硬件（长期收集的硬件资料朗读；点「打开」继续听，不要了就删掉）'
     }
   };
 
@@ -878,6 +885,8 @@
       hint = '📁 存入：复习卡 · data/review_cards/ 与 audio/review_cards/（长期收集；普通文本和问答卡都放这里，不会进 drafts）';
     } else if (col === 'lm_eval') {
       hint = '📁 存入：模型测评 · data/lm_eval/ 与 audio/lm_eval/（从 Argument Lens 点「朗读」送来的章节朗读稿，长期保留在这里）';
+    } else if (col === 'butler_hardware') {
+      hint = '📁 存入：管家硬件 · data/butler_hardware/ 与 audio/butler_hardware/（长期收集的硬件资料朗读，不会混进 drafts）';
     } else {
       hint = '📁 存入：我的粘贴 · data/drafts/ 与 audio/drafts/（临时草稿）';
     }
@@ -1335,6 +1344,12 @@
         '<p class="dim">在 <b>Argument Lens</b> 里点开节点面板右上角的「🔊 朗读」，系统会自动把面板里的英文和中文送过来，生成的 MP3 和逐句文稿都存进：<br>' +
         '<code>data/lm_eval/</code> 和 <code>audio/lm_eval/</code>。</p>' +
         '<p class="dim tiny">以后每一章、每一个节点的朗读都会集中在这个「模型测评」收藏夹里。也可以停在当前页点底部「📋 粘贴生成」手动添加。</p>';
+    } else if (src.id === 'butler_hardware') {
+      box.innerHTML =
+        '<div class="empty-title">管家硬件还是空的</div>' +
+        '<p class="dim">停在「管家硬件」这一页时，点底部「📋 粘贴生成」，新内容会自动存进这个专夹：<br>' +
+        '<code>data/butler_hardware/</code> 和 <code>audio/butler_hardware/</code>。</p>' +
+        '<p class="dim tiny">普通文本或问答卡片都可以贴；每条都会生成 MP3 + 逐句文稿/时间轴，按列表累积在这里，不会混进 drafts，也不会和复习卡混在一起。</p>';
     } else {
       box.innerHTML = '<div class="empty-title">这里还没有内容</div>' +
         '<p class="dim">切换顶部来源，或点底部「📋 粘贴生成」新建一条。</p>';

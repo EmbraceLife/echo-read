@@ -80,9 +80,10 @@ PASTE_COLLECTIONS = {
     "drafts": {"title": "我的粘贴", "noun": "草稿"},
     "review_cards": {"title": "复习卡", "noun": "复习卡"},
     "lm_eval": {"title": "模型测评", "noun": "模型测评"},
+    "butler_hardware": {"title": "管家硬件", "noun": "资料"},
 }
 # 删空后仍保留来源入口的收藏夹（长期固定文件夹）
-PASTE_KEEP_WHEN_EMPTY = {"review_cards", "lm_eval"}
+PASTE_KEEP_WHEN_EMPTY = {"review_cards", "lm_eval", "butler_hardware"}
 QWEN_TTS_MODEL = "qwen-audio-3.1-tts-flash"
 QWEN_TTS_LABEL = "Qwen 3.1 TTS Flash"
 QWEN_TTS_PRICING = {"input": 1.5, "output": 12.0}   # 元 / 百万 token，北京地域
