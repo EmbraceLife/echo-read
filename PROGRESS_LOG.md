@@ -477,3 +477,49 @@ Jeremy 又录了一版更长的问答：一段切成两个音频（`…v2-part1`
 - **后端与脚本**：`tools/paste_tts.py` 新增 `--collection drafts|review_cards`，落盘路径、`book`、`index.json` 的 `data`/`qa` 全部按收藏夹生成；`POST /api/paste` 新增 `collection` 字段，校验 `review_cards/` 或 `drafts/` 前缀、按收藏夹检查时间戳冲突，`_register_draft` 泛化为 `_register_paste()` 并登记到对应来源；`POST /api/paste-delete` 支持删 `review_cards/` 下的条目，删空复习卡后保留来源与空页面（我的粘贴沿用旧行为：删空移除来源）。整理后的 `normalized.txt` 也写到对应收藏夹。
 - **前端**：底部按钮在复习卡里显示「🗑 删除这张复习卡」（草稿仍是「删除这条草稿」）；粘贴弹窗底部列表按当前收藏夹列出条目（标题/提示同步切换），打开或删除都作用在正确收藏夹；删除当前复习卡后自动切到同来源下一张，删空则留在空页面等待下次粘贴。
 - **数据与公开仓库**：本机创建 `data/review_cards/`、`audio/review_cards/`，`sync_public.sh` 自检增加这两个私人目录的排除。已用真实 API + 无头 Chrome 验证：复习卡来源/记账/刷新、弹窗提示与列表切换、「我的粘贴」仍指向 drafts、底部按钮两段确认删除、删空后的空页面；0 JS 异常；测试条目和临时文件已清理，未触碰既有草稿。
+
+---
+
+## 阶段 42 · 长文不拆也能一次生成：单章内自动分块整理 + 分块合成
+
+- **为什么改**：拿完整《模型卡指南》这类两万多字、甚至 4–8 万字的材料去粘贴时，单次整理模型输出会被截断，Qwen 3.1 TTS Flash 单次请求也有约 2 万字符的服务端上限（实测 22,821 字直接 HTTP 400：`Each request sends text is limited: 20000`），以前只能让用户手动把文章一分为二、做成上下两章。
+- **整理分块**：`serve.py` 的 `_split_normalize_chunks` 在原文超过 2.4 万字时按 Markdown 标题 / 段落 / 句子切块，逐块调用整理模型（Qwen 3.7 Flash 等，单次输出上限 2.4 万 token、超时 300 秒），再合并、去重；每块照常按 `purpose:"normalize"` 记用量账本，46k 字的完整指南也能一次整理完。
+- **TTS 分块**：`tools/paste_tts.py` 新增 `split_tts_chunks`，清洗后的文本超过 9,000 字就按卡片或段落切成小块（Edge 与 Qwen 都走这条路），最多 3 块并发合成；Qwen 用字节码率算每块真实时长、把后面块的时间偏移接上，所有音频拼成**同一个 MP3**、所有词/句时间轴拼成**同一条时间轴**，落盘仍是一个 chapter，内部的问答小节照常可点着跳。
+- **上限与等待**：前端和 `serve.py` 的 `PASTE_MAX_CHARS`、`tools/paste_tts.py` 的 `PASTE_MAX_CLEAN_CHARS` 一起放到 200,000 字（约 12 万 token）；`PASTE_TIMEOUT=3600` 最多等 60 分钟，生成中显示已用秒数，并提醒超长文 Qwen 会产出较大的 MP3、建议长文先用 Edge。
+- **验证**：README 第十七节同步更新；公开仓库提交 `2d44fe7`，之后用 46k 字指南和 20k 字级长文验证过一次粘贴、一个 chapter、多小节目录。
+
+---
+
+## 阶段 43 · 生成详情：每一章都交代是谁生成、大概花了多少钱
+
+- **为什么改**：听的时候想知道这章 MP3 和逐句时间轴是哪个模型做的、花了多少钱、为什么没有用免费的 Edge TTS；最早把信息常驻放在正文下方，用户觉得占地方，改成底栏右下角和「循环 3 遍」同一行的小按钮「生成详情」，点开右下角小窗，按 `Esc`、点 `✕` 或点小窗外关闭。
+- **小窗里写什么**：配音 + 时间轴的引擎（如 `Qwen 3.1 TTS Flash（qwen-audio-3.1-tts-flash）` 或 `Edge TTS（edge-tts）`）、是否经过 AI 格式整理、潜在花费怎么拆（配音、格式整理分别多少 tokens / 估算多少元、合计多少），并注明「本地按标价估算，不是阿里云实际扣款；免费额度内实际账单可能为 ¥0，以阿里云账单为准」。还会说明为什么没用 Edge TTS：Edge 是默认优先的免费引擎，这次 Edge 失败才自动转到 Qwen；新生成的章节会把具体失败原因写进 `meta.generation.fallback_reason` 并在小窗显示。
+- **记录与回填**：新生成的粘贴章节由 `serve.py` 同时把 `meta.generation` 写进 `ch01.sentences.json` 和 `index.json`；已有章节新增 `tools/backfill_generation_info.py` 从 `data/usage/YYYY-MM-DD.jsonl` 回填，可重复运行、支持 `--dry-run` 预演；更早的 whisper / 外部导入章节没有记录就显示「生成模型未记录 · 费用未记录」，不编造。
+- **验证**：先做正文下方常驻条（`3a1fd1d`），无头 Chrome 截图核对模型名和费用；再按用户要求收进弹窗（`03d1a32`），测过 Qwen 章节、Edge 章节、旧记录章节和按 `Esc` 关闭；公开仓库提交并推送。
+
+---
+
+## 阶段 44 · 「模型测评」收藏夹：Argument Lens 的「朗读」一键送进 EchoRead
+
+- **为什么改**：在 Argument Lens 看 English / 中文对照时想直接听，不想复制粘贴、再选文件夹、再点生成；于是 Argument Lens 面板右上角加「🔊 朗读」，EchoRead 这边新增第三个长期收藏夹「模型测评」（`id: lm_eval`），落盘在 `data/lm_eval/<时间戳>/` + `audio/lm_eval/<时间戳>.mp3`。
+- **桥接方式**：点 Argument Lens 的「朗读」后新开 EchoRead 标签页，文本放在只留在本机浏览器、不发给服务器的 URL 哈希里；EchoRead 读出后自动切到「模型测评」收藏夹、填好文本 / 标题 / Qwen 3.1 TTS Flash（龙颜女声）/ 1.0x 速度并自动提交生成。也可以停在「模型测评」来源手动点「粘贴生成」。
+- **收藏夹长期保留**：`PASTE_COLLECTIONS` 扩成 `drafts` / `review_cards` / `lm_eval` 三项，`PASTE_KEEP_WHEN_EMPTY` 加入 `lm_eval`（删空后来源和空状态页保留，不消失）；粘贴删除、账单、列表文案和 `tools/paste_tts.py` 的 `--collection` 都同步支持三项；底栏删除按钮在模型测评页面显示「🗑 删除这条模型测评朗读」。
+- **验证**：Argument Lens 无头 Chrome 实测 ch04 N001 点「朗读」→ EchoRead 自动生成 20 句 / 1 分 25 秒 MP3、Qwen 3.1 TTS Flash 龙颜女声、估算 ¥0.013 并自动播放，文字与面板一致；测试假数据已删；公开仓库提交 `82eba7f`。
+
+---
+
+## 阶段 45 · 「管家硬件」收藏夹：给硬件材料单独开一个可听文件夹
+
+- **为什么改**：健康管家硬件相关的文本和课程会越来越多，不想和「我的粘贴」「复习卡」「模型测评」混在一起，希望在顶部来源里有一个固定文件夹，直接把文字转成 MP3 和逐句文稿来听。
+- **落地**：`data/sources.json` 增加「管家硬件」（`id: butler_hardware`，排在 Karpathy 之后、「我的粘贴」之前）；建 `data/butler_hardware/` 与 `audio/butler_hardware/`；`PASTE_COLLECTIONS`、`PASTE_KEEP_WHEN_EMPTY`、`tools/paste_tts.py --collection`、前端粘贴路由、空状态提示、粘贴存入提示与删除按钮（「🗑 删除这条资料」）全部支持；停在管家硬件来源点「粘贴生成」就存入这两个目录，删空后来源仍保留。
+- **验证**：用临时条目验证「停在管家硬件 → 粘贴生成 → 存进 `butler_hardware` → 删除 → 目录为空、来源还在」；其他收藏夹不受影响；公开仓库提交 `78f04ec`。
+
+---
+
+## 阶段 46 · 合成完之后还能改标题，保存后全站同步
+
+- **为什么改**：粘贴生成后才发现自动取的标题不合适（比如原来叫「合情推理第1章：从经验到猜想的七步法」，想改成更顺口的「第一章 合情推理」），以前只能重新生成；用户希望后期能直接改标题并保存。
+- **怎么用**：粘贴生成的四个收藏夹（`drafts` / `review_cards` / `lm_eval` / `butler_hardware`）打开后，底栏右下角「生成详情」左边新增「改标题」按钮；点开小窗预填当前标题，输入后按回车或点「保存标题」，按 `Esc`、点 `✕` 或点小窗外取消。普通书籍（Harry Potter 等）不显示这个按钮。
+- **保存了什么**：`POST /api/rename-title` 只处理粘贴收藏夹，标题去首尾空格、合并多余空白，不能为空、最多 120 字；保存时同步更新 `data/sources.json` 的书名、`index.json` 的书名与章节名、`ch01.sentences.json` 的 `meta.title`、`qa.json` 的章节标题，前端随即更新顶部书名下拉、章节下拉、`#chapterTitle` 和右侧问答面板。**只改显示用的标题**：文件夹名、MP3 文件名、语音和正文都不动（原正文第一句若是「标题：…」，那一句仍照原样朗读）。
+- **验证**：接口测过空标题 400、121 字 400、正常改名四类文件全部同步；无头 Chrome 用临时草稿走通「打开小窗 → 改标题 → 保存 → 顶部书名和章节标题同步 → toast 提示」，按 `Esc` 可关闭；非粘贴书不显示按钮；临时条目已删除，用户原有《合情推理》那篇标题没有被改动；公开仓库提交 `6314e80`。
+
