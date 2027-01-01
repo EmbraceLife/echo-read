@@ -1958,15 +1958,116 @@ class Handler(SimpleHTTPRequestHandler):
             return self._reply_json(500, {"ok": False, "error": "删文件失败：%s" % e})
         return self._reply_json(200, {"ok": True, "book": book})
 
+    def _handle_rename_title(self, body):
+        """修改一条粘贴生成内容的标题：只改显示用的 title，不动文件夹名、MP3 文件名和正文。"""
+        if not isinstance(body, dict):
+            return self._reply_json(400, {"ok": False, "error": "bad request"})
+        title = re.sub(r"\s+", " ", str(body.get("title") or "")).strip()
+        if not title:
+            return self._reply_json(400, {"ok": False, "error": "标题不能为空"})
+        if len(title) > 120:
+            return self._reply_json(400, {"ok": False, "error": "标题最多 120 个字"})
+        book = self._safe_book(body.get("book"))
+        bucket = None
+        for name in PASTE_COLLECTIONS:
+            if book and book.startswith(name + "/") and "/" not in book[len(name) + 1:]:
+                bucket = name
+                break
+        if not bucket:
+            return self._reply_json(400, {"ok": False, "error": "只能修改收藏夹里的粘贴条目"})
+        slug = book.split("/", 1)[1]
+        ddir = os.path.join(ROOT, "data", bucket, slug)
+        ipath = os.path.join(ddir, "index.json")
+        if not os.path.isfile(ipath):
+            return self._reply_json(404, {"ok": False, "error": "找不到这条内容的标题文件"})
+
+        try:
+            with open(ipath, encoding="utf-8") as f:
+                idx = json.load(f)
+            if not isinstance(idx, dict):
+                return self._reply_json(500, {"ok": False, "error": "index.json 格式不对"})
+            old_title = str(idx.get("title") or "").strip()
+            idx["title"] = title
+            chapters = idx.get("chapters") if isinstance(idx.get("chapters"), list) else []
+            for ch in chapters:
+                if not isinstance(ch, dict):
+                    continue
+                try:
+                    ch_no = int(ch.get("chapter") or 0)
+                except (TypeError, ValueError):
+                    ch_no = 0
+                if ch_no == 1 or str(ch.get("title") or "") == old_title:
+                    ch["title"] = title
+            self._write_json_atomic(ipath, idx)
+
+            # 同步每章句子文件里的 meta.title（第一章 / 原来跟书名同名的章节）
+            for ch in chapters:
+                data_rel = ch.get("data") if isinstance(ch, dict) else ""
+                if not data_rel:
+                    continue
+                dpath = os.path.join(ROOT, data_rel)
+                if not os.path.isfile(dpath):
+                    continue
+                try:
+                    with open(dpath, encoding="utf-8") as f:
+                        doc = json.load(f)
+                    meta = doc.get("meta")
+                    if isinstance(meta, dict):
+                        try:
+                            ch_no = int(meta.get("chapter") or ch.get("chapter") or 0)
+                        except (TypeError, ValueError):
+                            ch_no = 0
+                        if ch_no == 1 or str(meta.get("title") or "") == old_title:
+                            meta["title"] = title
+                            self._write_json_atomic(dpath, doc)
+                except Exception:
+                    continue
+
+            # 问答清单里也用章节标题，跟着改
+            qpath = os.path.join(ddir, "qa.json")
+            if os.path.isfile(qpath):
+                try:
+                    with open(qpath, encoding="utf-8") as f:
+                        qa = json.load(f)
+                    if isinstance(qa, dict) and isinstance(qa.get("chapters"), dict):
+                        for key, entry in qa["chapters"].items():
+                            if isinstance(entry, dict) and (str(key) == "1" or str(entry.get("title") or "") == old_title):
+                                entry["title"] = title
+                        qa["updatedAt"] = datetime.now(BJ_TZ).isoformat(timespec="seconds")
+                        self._write_json_atomic(qpath, qa)
+                except Exception:
+                    pass
+
+            # sources.json 里书名也同步更新
+            spath = os.path.join(ROOT, "data", "sources.json")
+            try:
+                with open(spath, encoding="utf-8") as f:
+                    sdoc = json.load(f)
+                srcs = sdoc.get("sources") if isinstance(sdoc, dict) else None
+                if isinstance(srcs, list):
+                    for src in srcs:
+                        if not isinstance(src, dict) or src.get("id") != bucket:
+                            continue
+                        for b in (src.get("books") or []):
+                            if isinstance(b, dict) and b.get("id") == book:
+                                b["title"] = title
+                        self._write_json(spath, os.path.join(ROOT, "data", "sources.prev.json"), sdoc)
+                        break
+            except Exception:
+                pass
+        except Exception as e:
+            return self._reply_json(500, {"ok": False, "error": "保存标题失败：%s" % e})
+        return self._reply_json(200, {"ok": True, "book": book, "title": title})
+
     def do_POST(self):
         self._sent = None
         parsed = urlparse(self.path)
         ep = parsed.path.rstrip("/")
         if ep not in ("/api/notes", "/api/srs", "/api/qa", "/api/bailian-decision",
-                      "/api/paste", "/api/paste-delete", "/api/llm-config", "/api/auto-sections"):
+                      "/api/paste", "/api/paste-delete", "/api/rename-title", "/api/llm-config", "/api/auto-sections"):
             return self._reply_json(404, {"ok": False, "error": "no such endpoint"})
 
-        if ep in ("/api/paste", "/api/paste-delete", "/api/llm-config", "/api/auto-sections"):
+        if ep in ("/api/paste", "/api/paste-delete", "/api/rename-title", "/api/llm-config", "/api/auto-sections"):
             body = self._read_json_body()
             if body is None:
                 return
@@ -1974,6 +2075,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._handle_paste(body)
             if ep == "/api/paste-delete":
                 return self._handle_paste_delete(body)
+            if ep == "/api/rename-title":
+                return self._handle_rename_title(body)
             if ep == "/api/llm-config":
                 return self._handle_llm_config(body)
             return self._handle_auto_sections(body)

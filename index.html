@@ -94,9 +94,32 @@
       <button id="markBtn" class="chip">标记短语</button>
       <span id="stats" class="dim tiny"></span>
     </span>
-    <button id="genInfoBtn" class="chip gen-info-btn hidden" type="button" aria-haspopup="dialog" aria-expanded="false" title="查看本章生成模型与潜在花费">生成详情</button>
+    <span class="subbar-right">
+      <button id="renameBtn" class="chip hidden" type="button" aria-haspopup="dialog" aria-expanded="false" title="修改这条粘贴生成内容的标题并保存">改标题</button>
+      <button id="genInfoBtn" class="chip gen-info-btn hidden" type="button" aria-haspopup="dialog" aria-expanded="false" title="查看本章生成模型与潜在花费">生成详情</button>
+    </span>
   </div>
 </footer>
+
+<!-- 修改标题小窗：点底栏「改标题」打开，保存后同步书名 / 章节名 -->
+<div id="renamePop" class="gen-pop rename-pop hidden" role="dialog" aria-labelledby="renamePopTitle">
+  <div class="gen-pop-head">
+    <div class="gen-pop-head-text">
+      <div id="renamePopTitle" class="gen-pop-title">修改标题</div>
+      <div class="gen-pop-sub">保存后顶部书名和章节标题一起更新；MP3、文稿内容和文件夹名都不变。</div>
+    </div>
+    <button id="renameClose" class="chip icon" type="button" aria-label="关闭修改标题" title="关闭（Esc）">✕</button>
+  </div>
+  <div class="rename-body">
+    <label for="renameInput" class="rename-label">标题</label>
+    <input id="renameInput" type="text" maxlength="120" autocomplete="off" placeholder="输入新的标题">
+    <div id="renameErr" class="rename-err hidden"></div>
+  </div>
+  <div class="rename-actions">
+    <button id="renameCancel" class="chip" type="button">取消</button>
+    <button id="renameSave" class="chip primary" type="button">保存标题</button>
+  </div>
+</div>
 
 <!-- 本章生成详情小窗：点底栏「生成详情」打开，按 Esc 或点外面关闭 -->
 <div id="genInfoPop" class="gen-pop hidden" role="dialog" aria-labelledby="genInfoPopTitle">

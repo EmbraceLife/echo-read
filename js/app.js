@@ -17,6 +17,13 @@
     genInfoClose: document.getElementById('genInfoClose'),
     genInfoPopSub: document.getElementById('genInfoPopSub'),
     genInfoPopBody: document.getElementById('genInfoPopBody'),
+    renameBtn: document.getElementById('renameBtn'),
+    renamePop: document.getElementById('renamePop'),
+    renameClose: document.getElementById('renameClose'),
+    renameCancel: document.getElementById('renameCancel'),
+    renameSave: document.getElementById('renameSave'),
+    renameInput: document.getElementById('renameInput'),
+    renameErr: document.getElementById('renameErr'),
     timecode: document.getElementById('timecode'),
     speedBtn: document.getElementById('speedBtn'),
     gearBtn: document.getElementById('gearBtn'),
@@ -1486,6 +1493,7 @@
      新生成的章节会由 serve.py 写进 meta.generation；旧粘贴章节由
      tools/backfill_generation_info.py 回填；旧 whisper/导入章节没有记录就照实显示未记录。 */
   let currentGenMeta = null;
+  let renameBusy = false;
 
   function genMoney(v) {
     const n = Number(v);
@@ -1666,8 +1674,143 @@
     body.appendChild(genRow(whyLabel, why));
   }
 
+  /* ==================== 修改粘贴标题 ====================
+     只对收藏夹里的粘贴条目显示「改标题」。保存后同步：sources.json 的书名、index.json 的
+     书名/章节名、ch*.sentences.json 的 meta.title、qa.json 的章节标题；
+     文件夹名、MP3 文件名和正文内容都不动。 */
+  function currentPastedTitle() {
+    if (S.index && S.index.title) return String(S.index.title);
+    if (S.ch && S.ch.meta && S.ch.meta.title) return String(S.ch.meta.title);
+    return '';
+  }
+
+  function updateTitleBtn() {
+    if (!el.renameBtn) return;
+    const show = !!(S.book && isDraftBook(S.book));
+    el.renameBtn.classList.toggle('hidden', !show);
+    if (!show) closeRenamePop();
+  }
+
+  function openRenamePop() {
+    if (!el.renamePop || !S.book || !isDraftBook(S.book)) return;
+    closeGenInfoPop();
+    renameBusy = false;
+    if (el.renameInput) {
+      el.renameInput.value = currentPastedTitle();
+      el.renameInput.disabled = false;
+    }
+    if (el.renameErr) {
+      el.renameErr.textContent = '';
+      el.renameErr.classList.add('hidden');
+    }
+    if (el.renameSave) {
+      el.renameSave.disabled = false;
+      el.renameSave.textContent = '保存标题';
+    }
+    el.renamePop.classList.remove('hidden');
+    if (el.renameBtn) el.renameBtn.setAttribute('aria-expanded', 'true');
+    setTimeout(function () {
+      if (el.renameInput) { el.renameInput.focus(); el.renameInput.select(); }
+    }, 30);
+  }
+
+  function closeRenamePop() {
+    if (el.renamePop) el.renamePop.classList.add('hidden');
+    if (el.renameBtn) el.renameBtn.setAttribute('aria-expanded', 'false');
+    renameBusy = false;
+  }
+
+  function toggleRenamePop() {
+    if (!el.renamePop) return;
+    if (el.renamePop.classList.contains('hidden')) openRenamePop();
+    else closeRenamePop();
+  }
+
+  function showRenameErr(msg) {
+    if (!el.renameErr) return;
+    el.renameErr.textContent = msg || '';
+    el.renameErr.classList.toggle('hidden', !msg);
+  }
+
+  function applyRenamedTitle(bookId, newTitle) {
+    const oldTitle = currentPastedTitle();
+    if (S.sources) {
+      S.sources.forEach(function (src) {
+        (src.books || []).forEach(function (b) {
+          if (b.id === bookId) b.title = newTitle;
+        });
+      });
+    }
+    if (S.index) {
+      S.index.title = newTitle;
+      (S.index.chapters || []).forEach(function (c) {
+        if (Number(c.chapter) === 1 || c.title === oldTitle) c.title = newTitle;
+      });
+    }
+    if (S.ch && S.ch.meta) S.ch.meta.title = newTitle;
+    Array.from(el.bookSelect.options).forEach(function (o) {
+      if (o.value === bookId) o.textContent = newTitle;
+    });
+    const chNo = (S.ch && S.ch.meta && S.ch.meta.chapter) || (S.index && S.index.chapters && S.index.chapters[0] && S.index.chapters[0].chapter) || 1;
+    Array.from(el.chapterSelect.options).forEach(function (o) {
+      if (o.value === String(chNo)) o.textContent = '第 ' + chNo + ' 章 · ' + newTitle;
+    });
+    if (el.chapterTitle) el.chapterTitle.textContent = newTitle;
+    // 右侧问答清单的章节标题来自 qa.json，后端已同步，这里重新载入一下
+    if (window.HPQa) {
+      try { window.HPQa.load(function () {}); } catch (e) {}
+    }
+  }
+
+  function saveRename() {
+    if (renameBusy || !el.renameInput || !S.book || !isDraftBook(S.book)) return;
+    const newTitle = String(el.renameInput.value || '').replace(/\s+/g, ' ').trim();
+    if (!newTitle) {
+      showRenameErr('标题不能为空');
+      el.renameInput.focus();
+      return;
+    }
+    if (newTitle.length > 120) {
+      showRenameErr('标题最多 120 个字');
+      el.renameInput.focus();
+      return;
+    }
+    const oldTitle = currentPastedTitle();
+    if (newTitle === oldTitle) {
+      closeRenamePop();
+      return;
+    }
+    const bookId = S.book;
+    showRenameErr('');
+    renameBusy = true;
+    if (el.renameSave) { el.renameSave.disabled = true; el.renameSave.textContent = '保存中…'; }
+    fetch('/api/rename-title', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ book: bookId, title: newTitle })
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; })
+          .then(function (j) {
+            if (!j || !j.ok) throw new Error((j && j.error) || '保存失败');
+            return j;
+          });
+      })
+      .then(function (j) {
+        applyRenamedTitle(bookId, j.title || newTitle);
+        closeRenamePop();
+        toast('标题已保存');
+      })
+      .catch(function (e) {
+        renameBusy = false;
+        if (el.renameSave) { el.renameSave.disabled = false; el.renameSave.textContent = '保存标题'; }
+        showRenameErr(e && e.message ? e.message : '保存失败，请再试一次');
+      });
+  }
+
   function openGenInfoPop() {
     if (!currentGenMeta || !el.genInfoPop) return;
+    closeRenamePop();
     fillGenInfoPop(currentGenMeta);
     el.genInfoPop.classList.remove('hidden');
     if (el.genInfoBtn) el.genInfoBtn.setAttribute('aria-expanded', 'true');
@@ -1687,7 +1830,9 @@
   function hideGenInfo() {
     currentGenMeta = null;
     closeGenInfoPop();
+    closeRenamePop();
     if (el.genInfoBtn) el.genInfoBtn.classList.add('hidden');
+    if (el.renameBtn) el.renameBtn.classList.add('hidden');
   }
 
   function renderGenInfo(meta) {
@@ -1729,6 +1874,7 @@
         if (!doc.meta.generation && meta.generation) doc.meta.generation = meta.generation;
         S.ch = doc;
         renderGenInfo(doc.meta);
+        updateTitleBtn();
         S.hi = 0; S.ws = null; S.loop = null; S.sel = null; S.only = null;
         S.focus = null;
         updateFocusBar();
@@ -4708,10 +4854,26 @@
       closeGenInfoPop();
     });
     document.addEventListener('click', function (e) {
+      if (el.renamePop && !el.renamePop.classList.contains('hidden')) {
+        if (el.renamePop.contains(e.target)) return;
+        if (el.renameBtn && el.renameBtn.contains(e.target)) return;
+        closeRenamePop();
+      }
       if (!el.genInfoPop || el.genInfoPop.classList.contains('hidden')) return;
       if (el.genInfoPop.contains(e.target)) return;
       if (el.genInfoBtn && el.genInfoBtn.contains(e.target)) return;
       closeGenInfoPop();
+    });
+    if (el.renameBtn) el.renameBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      toggleRenamePop();
+    });
+    if (el.renameClose) el.renameClose.addEventListener('click', function (e) { e.stopPropagation(); closeRenamePop(); });
+    if (el.renameCancel) el.renameCancel.addEventListener('click', function (e) { e.stopPropagation(); closeRenamePop(); });
+    if (el.renameSave) el.renameSave.addEventListener('click', function (e) { e.stopPropagation(); saveRename(); });
+    if (el.renameInput) el.renameInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); saveRename(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRenamePop(); }
     });
     if (el.usageOpenCost) el.usageOpenCost.addEventListener('click', function () {
       closePanel();
@@ -4839,6 +5001,7 @@
         if (!el.blackout.classList.contains('hidden')) { setBlack(false); return; }
         if (!el.tip.classList.contains('hidden')) { hideTip(); return; }
         if (!el.lineActs.classList.contains('hidden')) { hideActs(); return; }
+        if (el.renamePop && !el.renamePop.classList.contains('hidden')) { closeRenamePop(); return; }
         if (el.genInfoPop && !el.genInfoPop.classList.contains('hidden')) { closeGenInfoPop(); return; }
         if (!el.pasteSheet.classList.contains('hidden')) { closePaste(); return; }
       if (!el.keysPanel.classList.contains('hidden')) { closeKeys(); return; }

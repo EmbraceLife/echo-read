@@ -230,7 +230,9 @@ html[data-dark="1"] .line-acts .la.qaa{color:#5BC98A; border-color:#5BC98A; back
   flex:1 1 auto; min-width:0; display:flex; align-items:center; justify-content:center;
   gap:8px; flex-wrap:wrap;
 }
-.gen-info-btn{flex:0 0 auto; margin-left:auto;}
+.subbar-right{display:flex; align-items:center; justify-content:flex-end; gap:8px; flex:0 0 auto; margin-left:auto;}
+.subbar-right .gen-info-btn{margin-left:0;}
+.gen-info-btn{flex:0 0 auto;}
 .gen-info-btn:hover{border-color:var(--accent);}
 
 /* ---------- 本章生成详情小窗 ---------- */
@@ -265,6 +267,20 @@ html[data-dark="1"] .gen-badge.free{color:#6BD69B; border-color:#35674B; backgro
 .gen-why{padding:8px 10px; border-radius:10px; background:var(--bg); border:1px solid var(--line); font-size:12.5px; line-height:1.6;}
 .gen-why b{font-weight:600;}
 .gen-pop-foot{flex:0 0 auto; margin-top:8px; padding-top:6px; border-top:1px solid var(--line); font-size:11px; color:var(--dim); text-align:right;}
+
+/* ---------- 修改标题小窗 ---------- */
+.rename-pop{width:min(460px, calc(100vw - 28px)); z-index:76;}
+.rename-body{margin-top:12px; display:flex; flex-direction:column; gap:6px;}
+.rename-label{font-size:12px; color:var(--dim);}
+#renameInput{
+  width:100%; padding:10px 12px; font:inherit; font-size:14.5px; line-height:1.45;
+  color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:10px;
+}
+#renameInput:focus{outline:none; border-color:var(--accent);}
+.rename-err{font-size:12px; line-height:1.45; color:var(--accent);}
+.rename-actions{display:flex; justify-content:flex-end; gap:8px; margin-top:12px;}
+.rename-actions .chip.primary{background:var(--accent); border-color:var(--accent); color:#fff;}
+.rename-actions .chip.primary:disabled{opacity:.55; cursor:default;}
 @media (max-width:760px){
   .subbar-main{justify-content:flex-start;}
   .gen-pop{right:8px; left:8px; width:auto; bottom:130px; max-height:65vh; padding:12px 12px 8px;}
